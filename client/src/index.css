@@ -1694,6 +1694,14 @@ html {
   background: #1e2a1cf5;
   backdrop-filter: blur(12px);
 }
+.editor-form .workout-picker-actions {
+  position: sticky;
+  bottom: -30px;
+  margin: 24px -30px -30px;
+  padding: 16px 30px;
+  background: #1e2a1cf5;
+  backdrop-filter: blur(12px);
+}
 .editor-form label {
   font-size: 12px;
 }
@@ -2450,6 +2458,13 @@ html {
     padding: 22px;
   }
   .editor-form > .mt-8:last-child {
+    bottom: -22px;
+    margin-left: -22px;
+    margin-right: -22px;
+    margin-bottom: -22px;
+    padding: 16px 22px;
+  }
+  .editor-form .workout-picker-actions {
     bottom: -22px;
     margin-left: -22px;
     margin-right: -22px;

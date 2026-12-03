@@ -366,11 +366,108 @@ public sealed class WorkoutFlowTests
         {
             exerciseId = machineId, clearLoggedSets = true
         });
-        Assert.Equal(HttpStatusCode.OK, switchAndClear.StatusCode);
-        var clearedSession = await switchAndClear.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal(machineId, clearedSession.GetProperty("exercises")[0].GetProperty("exerciseId").GetString());
-        Assert.Equal(120m, clearedSession.GetProperty("exercises")[0].GetProperty("oneRepMaxKg").GetDecimal());
-        Assert.False(clearedSession.GetProperty("exercises")[0].GetProperty("sets")[0].GetProperty("completed").GetBoolean());
+        Assert.Equal(HttpStatusCode.Conflict, switchAndClear.StatusCode);
+
+        var midWorkoutExerciseResponse = await alice.PostAsJsonAsync("/api/exercises", new
+        {
+            name = "Chest-supported row", kind = "strength", oneRepMaxKg = 80m
+        });
+        Assert.Equal(HttpStatusCode.Created, midWorkoutExerciseResponse.StatusCode);
+        var midWorkoutExercise = await midWorkoutExerciseResponse.Content.ReadFromJsonAsync<JsonElement>();
+        var rowId = midWorkoutExercise.GetProperty("id").GetString();
+
+        var replacementResponse = await alice.PostAsJsonAsync($"/api/sessions/{sessionId}/exercises", new
+        {
+            slotId = workoutExerciseId, exerciseId = machineId, sets = 2
+        });
+        Assert.Equal(HttpStatusCode.OK, replacementResponse.StatusCode);
+        var replacedSession = await replacementResponse.Content.ReadFromJsonAsync<JsonElement>();
+        var replacedExercises = replacedSession.GetProperty("exercises").EnumerateArray().ToList();
+        Assert.Equal(2, replacedExercises.Count);
+        Assert.Equal(cableId, replacedExercises[0].GetProperty("exerciseId").GetString());
+        Assert.False(replacedExercises[0].GetProperty("skipped").GetBoolean());
+        Assert.True(replacedExercises[0].GetProperty("sets")[0].GetProperty("completed").GetBoolean());
+        Assert.Equal(machineId, replacedExercises[1].GetProperty("exerciseId").GetString());
+
+        var midWorkoutAddedResponse = await alice.PostAsJsonAsync($"/api/sessions/{sessionId}/exercises", new
+        {
+            slotId = (string?)null, exerciseId = rowId, sets = 2
+        });
+        Assert.Equal(HttpStatusCode.OK, midWorkoutAddedResponse.StatusCode);
+        var midWorkoutAdded = await midWorkoutAddedResponse.Content.ReadFromJsonAsync<JsonElement>();
+        var addedRowSetId = midWorkoutAdded.GetProperty("exercises")[2].GetProperty("sets")[0].GetProperty("id").GetString();
+        Assert.Equal(HttpStatusCode.OK, (await alice.PutAsJsonAsync($"/api/sessions/{sessionId}/sets/{addedRowSetId}", new
+        {
+            weightKg = 20, reps = 10, completed = true
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await alice.PostAsync($"/api/sessions/{sessionId}/finish", null)).StatusCode);
+
+        var missedExerciseResponse = await alice.PostAsJsonAsync("/api/exercises", new
+        {
+            name = "Face pull", kind = "strength", oneRepMaxKg = (decimal?)null
+        });
+        var missedExercise = await missedExerciseResponse.Content.ReadFromJsonAsync<JsonElement>();
+        var missedId = missedExercise.GetProperty("id").GetString();
+        var missedResponse = await alice.PostAsJsonAsync($"/api/sessions/{sessionId}/exercises", new
+        {
+            slotId = (string?)null, exerciseId = missedId, sets = 1
+        });
+        Assert.Equal(HttpStatusCode.OK, missedResponse.StatusCode);
+        var missedSession = await missedResponse.Content.ReadFromJsonAsync<JsonElement>();
+        var missedSetId = missedSession.GetProperty("exercises")[3].GetProperty("sets")[0].GetProperty("id").GetString();
+        var missedSetUpdate = await alice.PutAsJsonAsync($"/api/sessions/{sessionId}/sets/{missedSetId}", new
+        {
+            weightKg = 15, reps = 12, completed = true
+        });
+        Assert.Equal(HttpStatusCode.OK, missedSetUpdate.StatusCode);
+        var missedSetSaved = await missedSetUpdate.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(15m, missedSetSaved.GetProperty("exercises")[3].GetProperty("sets")[0].GetProperty("weightKg").GetDecimal());
+        Assert.True(missedSetSaved.GetProperty("exercises")[3].GetProperty("sets")[0].GetProperty("completed").GetBoolean());
+
+        var correctedResponse = await alice.PostAsJsonAsync($"/api/sessions/{sessionId}/exercises", new
+        {
+            slotId = workoutExerciseId, exerciseId = machineId, confirmCorrection = true
+        });
+        Assert.Equal(HttpStatusCode.OK, correctedResponse.StatusCode);
+        var corrected = await correctedResponse.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(machineId, corrected.GetProperty("exercises")[0].GetProperty("exerciseId").GetString());
+        Assert.True(corrected.GetProperty("exercises")[0].GetProperty("sets")[0].GetProperty("completed").GetBoolean());
+
+        var historyEndpoint = $"/api/sessions/{sessionId}/history";
+        var commonHistory = new { name = "Upper A", notes = "", rating = (int?)null, note = "", excludedFromStats = false };
+        Assert.Equal(HttpStatusCode.NoContent, (await alice.PutAsJsonAsync(historyEndpoint, new { commonHistory.name, commonHistory.notes, commonHistory.rating, commonHistory.note, commonHistory.excludedFromStats, workoutDate = "2026-12-01" })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await alice.PutAsJsonAsync(historyEndpoint, new { commonHistory.name, commonHistory.notes, commonHistory.rating, commonHistory.note, commonHistory.excludedFromStats, workoutDate = "2026-11-30" })).StatusCode);
+        var historyResponse = await alice.GetAsync("/api/sessions/history");
+        var historyRows = await historyResponse.Content.ReadFromJsonAsync<JsonElement>();
+        var savedWorkout = historyRows.EnumerateArray().Single(item => item.GetProperty("id").GetString() == sessionId);
+        Assert.Equal("2026-11-30", savedWorkout.GetProperty("workoutDate").GetString());
+        Assert.Equal(4, savedWorkout.GetProperty("exercises").GetArrayLength());
+
+        var progressResponse = await alice.GetAsync($"/api/exercises/{machineId}/progress");
+        var machineProgress = await progressResponse.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("2026-11-30", machineProgress.GetProperty("points")[0].GetProperty("date").GetString());
+        var statsResponse = await alice.GetAsync("/api/stats");
+        var stats = await statsResponse.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(3, stats.GetProperty("weeklySets").GetInt32());
+        Assert.Contains(stats.GetProperty("personalRecords").EnumerateArray(), record =>
+            record.GetProperty("exerciseId").GetString() == machineId && record.GetProperty("heaviestSetKg").GetDecimal() == 25m);
+
+        var routineAfterWorkout = await (await alice.GetAsync("/api/routines")).Content.ReadFromJsonAsync<JsonElement>();
+        var savedRoutine = routineAfterWorkout.EnumerateArray().Single(item => item.GetProperty("id").GetString() == routineId);
+        Assert.Equal(2, savedRoutine.GetProperty("exercises")[0].GetProperty("options").GetArrayLength());
+
+        var nextSessionResponse = await alice.PostAsJsonAsync("/api/sessions", new { routineId });
+        Assert.Equal(HttpStatusCode.Created, nextSessionResponse.StatusCode);
+        var nextSession = await nextSessionResponse.Content.ReadFromJsonAsync<JsonElement>();
+        var nextSessionId = nextSession.GetProperty("id").GetString();
+        var nextSlotId = nextSession.GetProperty("exercises")[0].GetProperty("id").GetString();
+        var skippedResponse = await alice.PostAsJsonAsync($"/api/sessions/{nextSessionId}/exercises", new
+        {
+            slotId = nextSlotId, exerciseId = (string?)null, skip = true
+        });
+        Assert.Equal(HttpStatusCode.OK, skippedResponse.StatusCode);
+        var skippedSession = await skippedResponse.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(skippedSession.GetProperty("exercises")[0].GetProperty("skipped").GetBoolean());
 
         var updateRoutine = await alice.PutAsJsonAsync($"/api/routines/{routineId}", new
         {

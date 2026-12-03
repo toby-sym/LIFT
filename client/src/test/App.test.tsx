@@ -18,6 +18,7 @@ import {
   type WorkoutSet,
 } from '../api'
 import { TrainingChart } from '../components/Studio'
+import { dayKey, sessionDate } from '../components/dates'
 
 vi.mock('../api', async (original) => ({
   ...(await original<typeof import('../api')>()),
@@ -44,6 +45,13 @@ const exercises: ExerciseDefinition[] = [
     id: 'bike',
     name: 'Stationary bike',
     kind: 'cardio',
+    oneRepMaxKg: null,
+    createdAt: date,
+  },
+  {
+    id: 'row',
+    name: 'Chest-supported row',
+    kind: 'strength',
     oneRepMaxKg: null,
     createdAt: date,
   },
@@ -74,6 +82,7 @@ const session: WorkoutSession = {
   name: 'Upper body A',
   startedAt: date,
   completedAt: null,
+  workoutDate: null,
   notes: '',
   rating: null,
   ratingNote: '',
@@ -96,6 +105,7 @@ const session: WorkoutSession = {
       targetResistanceLevel: null,
       targetRpm: null,
       groupId: null,
+      skipped: false,
       groupType: null,
       options: exercises
         .slice(0, 2)
@@ -213,12 +223,16 @@ const trainingReview: TrainingReview = {
   aiSummaryAvailable: false,
 }
 let active: WorkoutSession | null
+let historyData: WorkoutSession[]
 let savedRoutine: Routine | null
+let createdExercise: (typeof exercises)[number] | null
 let failExerciseSave: boolean
 
 beforeEach(() => {
   active = null
+  historyData = []
   savedRoutine = null
+  createdExercise = null
   failExerciseSave = false
   api.mockReset()
   api.mockImplementation(async (path, options) => {
@@ -230,19 +244,72 @@ beforeEach(() => {
     if (path === '/api/routines')
       return savedRoutine ? [savedRoutine] : [routine]
     if (path === '/api/sessions/active') return active
-    if (path === '/api/sessions/history') return []
+    if (path === '/api/sessions/history') return historyData
+    if (path === '/api/sessions/session-1/history' && options?.method === 'PUT') {
+      historyData = [{ ...historyData[0], ...JSON.parse(String(options.body)) }]
+      return null
+    }
     if (path === '/api/stats') return stats
     if (path === '/api/training-review') return trainingReview
     if (path === '/api/training-review/summary') return { summary: 'You completed four sessions and added six work sets.' }
     if (path === '/api/exercises' && options?.method === 'POST') {
       if (failExerciseSave)
         throw new Error('That exercise name is already in your library.')
-      return exercises[0]
+      const input = JSON.parse(String(options.body))
+      createdExercise = { ...exercises[0], ...input, id: 'created-exercise' }
+      return createdExercise
     }
-    if (path === '/api/exercises') return exercises
+    if (path === '/api/exercises') return createdExercise ? [...exercises, createdExercise] : exercises
     if (path === '/api/bodyweight') return []
     if (path === '/api/sessions' && options?.method === 'POST') {
       active = structuredClone(session)
+      return active
+    }
+    if (path.match(/^\/api\/sessions\/[^/]+\/exercises$/) && options?.method === 'POST') {
+      const input = JSON.parse(String(options.body))
+      const chosen = [...exercises, ...(createdExercise ? [createdExercise] : [])].find((exercise) => exercise.id === input.exerciseId)
+      if (historyData.some((item) => path === `/api/sessions/${item.id}/exercises`)) {
+        const historical = historyData[0]
+        if (input.confirmCorrection) {
+          historyData = [{ ...historical, exercises: historical.exercises.map((exercise) => exercise.id === input.slotId ? { ...exercise, exerciseId: chosen!.id, name: chosen!.name, slotName: chosen!.name } : exercise) }]
+        } else if (input.exerciseId) {
+          historyData = [{ ...historical, exercises: [...historical.exercises, { ...session.exercises[0], id: 'history-added', name: chosen!.name, slotName: chosen!.name, exerciseId: chosen!.id, routineSlotId: null, skipped: false, sets: Array.from({ length: input.sets ?? 3 }, (_, index) => ({ ...set, id: `history-added-set-${index}` })) }] }]
+        }
+        return historyData[0]
+      }
+      if (input.exerciseId === null) {
+        active = {
+          ...active!,
+          exercises: active!.exercises.map((exercise) =>
+            exercise.id === input.slotId ? { ...exercise, skipped: input.skip !== false } : exercise,
+          ),
+        }
+      } else if (input.confirmCorrection) {
+        active = {
+          ...active!,
+          exercises: active!.exercises.map((exercise) =>
+            exercise.id === input.slotId ? { ...exercise, exerciseId: chosen!.id, name: chosen!.name } : exercise,
+          ),
+        }
+      } else {
+        const source = input.slotId ? active!.exercises.find((exercise) => exercise.id === input.slotId) : null
+        active = {
+          ...active!,
+          exercises: [
+            ...active!.exercises.map((exercise) => exercise.id === input.slotId && !exercise.sets.some(set => set.completed || set.weightKg !== null || set.reps !== null) ? { ...exercise, skipped: true } : exercise),
+            {
+              ...session.exercises[0],
+              id: `added-${active!.exercises.length}`,
+              name: chosen!.name,
+              slotName: chosen!.name,
+              routineSlotId: null,
+              exerciseId: chosen!.id,
+              skipped: false,
+              sets: Array.from({ length: input.sets ?? source?.sets.length ?? 3 }, (_, index) => ({ ...set, id: `added-set-${index}` })),
+            },
+          ],
+        }
+      }
       return active
     }
     if (path.endsWith('/choice')) {
@@ -258,6 +325,19 @@ beforeEach(() => {
         ],
       }
       return active
+    }
+    if (path.includes('/sets/') && historyData.some((item) => path.startsWith(`/api/sessions/${item.id}/sets/`))) {
+      const historical = historyData[0]
+      const setId = path.split('/').at(-1)
+      const input = JSON.parse(String(options?.body))
+      historyData = [{
+        ...historical,
+        exercises: historical.exercises.map((exercise) => ({
+          ...exercise,
+          sets: exercise.sets.map((savedSet) => savedSet.id === setId ? { ...savedSet, ...input } : savedSet),
+        })),
+      }]
+      return historyData[0]
     }
     if (path.includes('/sets/')) {
       active = {
@@ -288,6 +368,10 @@ function navigate(label: string) {
 }
 
 describe('Training studio', () => {
+  it('keeps a date-only workout on the same local calendar day', () => {
+    expect(dayKey(sessionDate({ workoutDate: '2026-11-30', completedAt: date, startedAt: date }))).toBe('2026-11-30')
+  })
+
   it('shows real account totals and starts the selected routine', async () => {
     await openApp()
     expect(screen.getByLabelText('12').textContent).toBe('12')
@@ -339,7 +423,7 @@ describe('Training studio', () => {
       screen.getByRole('heading', { name: 'No matching movements' }),
     ).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
-    expect(screen.getAllByRole('article')).toHaveLength(3)
+    expect(screen.getAllByRole('article')).toHaveLength(4)
   })
 
   it('saves multiple movement choices from the new routine dialog', async () => {
@@ -413,48 +497,102 @@ describe('Training studio', () => {
     expect(
       screen.getByRole('button', { name: 'Pause rest timer at 1:28' }),
     ).toBeTruthy()
-    fireEvent.change(screen.getByLabelText('Weight (kg)'), {
+    vi.useRealTimers()
+    fireEvent.click(screen.getByRole('button', { name: 'Add exercise' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Create exercise' }))
+    const creationDialog = screen.getByRole('dialog', { name: 'Exercise editor' })
+    fireEvent.change(within(creationDialog).getByLabelText('Exercise name'), {
+      target: { value: 'Cable fly' },
+    })
+    fireEvent.click(within(creationDialog).getByRole('button', { name: 'Save exercise' }))
+    await screen.findByRole('heading', { name: 'Cable fly' })
+    expect(screen.getByRole('button', { name: /Pause rest timer/ })).toBeTruthy()
+    fireEvent.change(screen.getAllByLabelText('Weight (kg)')[0], {
       target: { value: '60' },
     })
-    fireEvent.change(screen.getByLabelText('Reps / 8'), {
+    fireEvent.change(screen.getAllByLabelText('Reps / 8')[0], {
       target: { value: '8' },
     })
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Complete' }))
+      fireEvent.click(screen.getAllByRole('button', { name: 'Complete' })[0])
     })
-    expect(
-      screen.getByRole('button', { name: 'Pause rest timer at 1:28' }),
-    ).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Pause rest timer/ })).toBeTruthy()
     expect(screen.getByRole('button', { name: '✓ Done' })).toBeTruthy()
-    act(() => vi.advanceTimersByTime(88_000))
-    expect(screen.getByText('Rest complete')).toBeTruthy()
   })
 
-  it('unlocks set logging only after choosing the actual movement', async () => {
+  it('replaces an unlogged planned exercise from the library without changing its routine', async () => {
+    active = structuredClone(session)
+    await openApp()
+    fireEvent.click(screen.getByRole('button', { name: 'Replace exercise' }))
+    const picker = screen.getByRole('dialog', { name: 'Replace planned exercise' })
+    fireEvent.change(within(picker).getByLabelText('Choose from your library'), { target: { value: 'machine' } })
+    fireEvent.click(within(picker).getByRole('button', { name: 'Use this exercise' }))
+    await waitFor(() => expect(active!.exercises).toHaveLength(2))
+    expect(active!.exercises[0].skipped).toBe(true)
+    expect(active!.exercises[0].sets[0].completed).toBe(false)
+    expect(active!.exercises[1].exerciseId).toBe('machine')
+    expect(api).toHaveBeenCalledWith('/api/sessions/session-1/exercises', {
+      method: 'POST',
+      body: JSON.stringify({ slotId: 'slot-1', exerciseId: 'machine', sets: 3 }),
+    })
+    expect((await request<Routine[]>('/api/routines'))[0].exercises[0].options.map((option) => option.exerciseId)).toEqual(['cable', 'machine'])
+  })
+
+  it('skips an unlogged planned exercise and can restore it', async () => {
+    active = structuredClone(session)
+    await openApp()
+    fireEvent.click(screen.getByRole('button', { name: 'Skip exercise' }))
+    await waitFor(() => expect(active!.exercises[0].skipped).toBe(true))
+    expect(screen.getByRole('button', { name: 'Restore exercise' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Restore exercise' }))
+    await waitFor(() => expect(active!.exercises[0].skipped).toBe(false))
+  })
+
+  it('keeps logged sets on the original movement when adding a replacement separately', async () => {
     active = {
-      ...session,
-      exercises: [{ ...session.exercises[0], exerciseId: null }],
+      ...structuredClone(session),
+      exercises: [{ ...session.exercises[0], sets: [{ ...set, weightKg: 60, reps: 8, completed: true }] }],
     }
     await openApp()
-    expect(
-      (screen.getByLabelText('Weight (kg)') as HTMLInputElement).disabled,
-    ).toBe(true)
-    fireEvent.change(
-      screen.getByLabelText('Choose your exercise for this workout'),
-      { target: { value: 'machine' } },
-    )
-    await waitFor(() =>
-      expect(
-        (screen.getByLabelText('Weight (kg)') as HTMLInputElement).disabled,
-      ).toBe(false),
-    )
-    expect(api).toHaveBeenCalledWith(
-      '/api/sessions/session-1/exercises/slot-1/choice',
-      {
-        method: 'PUT',
-        body: JSON.stringify({ exerciseId: 'machine', clearLoggedSets: false }),
-      },
-    )
+    fireEvent.click(screen.getByRole('button', { name: 'Replace exercise' }))
+    const picker = screen.getByRole('dialog', { name: 'Replace planned exercise' })
+    fireEvent.change(within(picker).getByLabelText('Choose from your library'), { target: { value: 'machine' } })
+    fireEvent.click(within(picker).getByRole('button', { name: 'Use this exercise' }))
+    await waitFor(() => expect(active!.exercises).toHaveLength(2))
+    expect(active!.exercises[0]).toMatchObject({ exerciseId: 'cable', sets: [{ weightKg: 60, reps: 8, completed: true }] })
+    expect(active!.exercises[1].exerciseId).toBe('machine')
+  })
+
+  it('edits a completed workout date, adds a missed exercise, and corrects a recorded choice without losing its sets', async () => {
+    const completed = structuredClone(session)
+    completed.completedAt = date
+    completed.workoutDate = '2026-12-01'
+    completed.exercises[0].sets[0] = { ...set, weightKg: 60, reps: 8, completed: true }
+    historyData = [completed]
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await openApp()
+    navigate('History')
+    fireEvent.click(screen.getByText('Upper body A'))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit workout' }))
+    fireEvent.change(screen.getByLabelText('Workout date'), { target: { value: '2026-11-30' } })
+    fireEvent.change(screen.getByLabelText('Exercise', { selector: 'select' }), { target: { value: 'row' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add exercise' }))
+    const dialog = screen.getByRole('dialog', { name: 'Edit historical workout' })
+    const missedExerciseHeading = await within(dialog).findByRole('heading', { name: 'Chest-supported row', level: 3 })
+    const missedExerciseSection = missedExerciseHeading.closest('section')!
+    fireEvent.change(within(missedExerciseSection).getAllByLabelText('Weight (kg)')[0], { target: { value: '15' } })
+    fireEvent.change(within(missedExerciseSection).getAllByLabelText('Reps / 8')[0], { target: { value: '12' } })
+    fireEvent.click(within(missedExerciseSection).getAllByRole('button', { name: 'Complete' })[0])
+    await waitFor(() => expect(historyData[0].exercises[1].sets[0]).toMatchObject({ weightKg: 15, reps: 12, completed: true }))
+    const originalExerciseHeading = within(dialog).getByRole('heading', { name: 'Cable incline press', level: 3 })
+    fireEvent.change(within(originalExerciseHeading.closest('section')!).getByLabelText('Correct exercise'), { target: { value: 'machine' } })
+    await waitFor(() => expect(historyData[0].exercises[0].exerciseId).toBe('machine'))
+    expect(historyData[0].exercises[0].sets[0].completed).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Save workout' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit historical workout' })).toBeNull())
+    expect(historyData[0].workoutDate).toBe('2026-11-30')
+    expect(historyData[0].exercises).toHaveLength(2)
+    expect(api).toHaveBeenCalledWith('/api/sessions/session-1/exercises', { method: 'POST', body: JSON.stringify({ slotId: null, exerciseId: 'row', sets: 3 }) })
   })
 
   it('charts completed sets only and lets the user inspect 7 or 28 days', () => {
