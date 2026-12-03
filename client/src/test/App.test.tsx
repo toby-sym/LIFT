@@ -13,6 +13,7 @@ import {
   type ExerciseDefinition,
   type Routine,
   type Stats,
+  type TrainingBlock,
   type ReviewConversationData,
   type ReviewConversationSummary,
   type ReviewSnapshot,
@@ -187,6 +188,7 @@ let createdExercise: (typeof exercises)[number] | null
 let failExerciseSave: boolean
 let workoutSettings: WorkoutLoggingSettings
 let performanceData: WorkoutPerformance
+let trainingBlocks: TrainingBlock[]
 
 function makeSavedReview(startDate: string, endDate: string, messages: ReviewConversationData['messages'] = []): ReviewConversationData {
   return {
@@ -204,6 +206,7 @@ beforeEach(() => {
   failExerciseSave = false
   workoutSettings = { showRpe: true, showRir: true }
   performanceData = { sessionId: 'session-1', exercises: [] }
+  trainingBlocks = []
   savedReview = null
   savedReviewList = []
   reviewModelCalls = 0
@@ -223,6 +226,36 @@ beforeEach(() => {
       return savedRoutine ? [savedRoutine] : [routine]
     if (path === '/api/sessions/active') return active
     if (path === '/api/sessions/history') return historyData
+    if (path === '/api/training-blocks' && options?.method === 'POST') {
+      const input = JSON.parse(String(options.body))
+      const created: TrainingBlock = {
+        id: 'block-1', name: input.name, weeks: input.weeks, startDate: input.startDate,
+        endDate: '2026-12-27', scheduleVersion: 1, completedSessions: 0, totalSessions: input.weeks,
+        nextSessionId: 'block-session-1',
+        sessions: Array.from({ length: input.weeks }, (_, index) => ({
+          id: `block-session-${index + 1}`, routineId: routine.id, routineName: routine.name,
+          weekNumber: index + 1, programOrder: index, plannedDate: input.startDate,
+          scheduledDate: input.startDate, workoutSessionId: null, completed: false,
+          inProgress: false, isNext: index === 0, canStart: index === 0,
+        })),
+      }
+      trainingBlocks = [created]
+      return created
+    }
+    if (path.startsWith('/api/training-blocks/') && path.endsWith('/reschedule') && options?.method === 'POST') {
+      const input = JSON.parse(String(options.body))
+      const current = trainingBlocks[0]
+      const changes = [
+        { sessionId: 'planned-1', routineName: 'Upper body A', fromDate: '2026-11-30', toDate: input.newDate, isRequestedSession: true },
+        { sessionId: 'planned-2', routineName: 'Upper body A', fromDate: '2026-12-07', toDate: '2026-12-08', isRequestedSession: false },
+      ]
+      if (input.confirmChanges) {
+        trainingBlocks = [{ ...current, scheduleVersion: 2, sessions: current.sessions.map(item => item.id === 'planned-1' ? { ...item, scheduledDate: input.newDate } : item.id === 'planned-2' ? { ...item, scheduledDate: '2026-12-08' } : item) }]
+        return { block: trainingBlocks[0], applied: true, confirmationRequired: false, message: null, changes }
+      }
+      return { block: current, applied: false, confirmationRequired: true, message: 'Review date changes.', changes }
+    }
+    if (path === '/api/training-blocks') return trainingBlocks
     if (path === `/api/sessions/${reviewSessionId}/history` && !options?.method)
       return { ...structuredClone(session), id: reviewSessionId, completedAt: date, workoutDate: '2026-11-30' }
     if (path === '/api/sessions/session-1/history' && options?.method === 'PUT') {
@@ -271,6 +304,8 @@ beforeEach(() => {
     if (path === '/api/bodyweight') return []
     if (path === '/api/sessions' && options?.method === 'POST') {
       active = structuredClone(session)
+      const input = JSON.parse(String(options.body))
+      if (input.blockSessionId) active.trainingBlockSessionId = input.blockSessionId
       return active
     }
     if (path.match(/^\/api\/sessions\/[^/]+\/exercises$/) && options?.method === 'POST') {
@@ -392,6 +427,54 @@ describe('Training studio', () => {
       body: JSON.stringify({ routineId: 'routine-1' }),
     })
     expect(screen.getByLabelText('Weight (kg)')).toBeTruthy()
+  })
+
+  it('creates a training block from the Blocks navigation and starts its planned routine', async () => {
+    await openApp()
+    navigate('Blocks')
+    fireEvent.change(screen.getByLabelText('Block name'), { target: { value: 'Four week base' } })
+    fireEvent.change(screen.getByLabelText('Length'), { target: { value: '4' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create training block' }))
+    await screen.findByRole('heading', { name: 'Four week base' })
+    const createCall = api.mock.calls.find(([path, options]) => path === '/api/training-blocks' && options?.method === 'POST')!
+    const input = JSON.parse(String(createCall[1]?.body))
+    expect(input.weeks).toBe(4)
+    expect(input.weeklySchedule).toEqual([{ routineId: 'routine-1', dayOffset: 0 }])
+    expect(screen.getByRole('progressbar', { name: 'Four week base progress' }).getAttribute('aria-valuemax')).toBe('4')
+    fireEvent.click(screen.getByRole('button', { name: 'Start' }))
+    await screen.findByText('Workout in progress')
+    expect(api).toHaveBeenCalledWith('/api/sessions', {
+      method: 'POST',
+      body: JSON.stringify({ blockSessionId: 'block-session-1' }),
+    })
+  })
+
+  it('shows pending date shifts before rescheduling a missed block session', async () => {
+    const scheduleDates = ['2026-11-30', '2026-12-07', '2026-12-14', '2026-12-21']
+    trainingBlocks = [{
+      id: 'move-block', name: 'Four week base', weeks: 4, startDate: '2026-11-30', endDate: '2026-12-27',
+      scheduleVersion: 1, completedSessions: 0, totalSessions: 4, nextSessionId: 'planned-1',
+      sessions: Array.from({ length: 4 }, (_, index) => ({
+        id: `planned-${index + 1}`, routineId: routine.id, routineName: routine.name, weekNumber: index + 1,
+        programOrder: index, plannedDate: scheduleDates[index],
+        scheduledDate: scheduleDates[index],
+        workoutSessionId: null, completed: false, inProgress: false, isNext: index === 0, canStart: index === 0,
+      })),
+    }]
+    await openApp()
+    navigate('Blocks')
+    fireEvent.click(screen.getByText('View the full schedule'))
+    fireEvent.click(screen.getByRole('button', { name: 'Move' }))
+    fireEvent.change(screen.getByLabelText('New local date'), { target: { value: '2026-12-07' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Review move' }))
+    const confirmation = await screen.findByRole('dialog', { name: 'Keep the block in order?' })
+    expect(confirmation.textContent).toContain('Dec 7')
+    expect(confirmation.textContent).toContain('Dec 8')
+    fireEvent.click(within(confirmation).getByRole('button', { name: 'Confirm date changes' }))
+    await waitFor(() => expect(trainingBlocks[0].sessions[0].scheduledDate).toBe('2026-12-07'))
+    expect(trainingBlocks[0].sessions[1].scheduledDate).toBe('2026-12-08')
+    const confirmCall = api.mock.calls.filter(([path, options]) => path.endsWith('/reschedule') && options?.method === 'POST').at(-1)!
+    expect(JSON.parse(String(confirmCall[1]?.body))).toMatchObject({ newDate: '2026-12-07', confirmChanges: true, expectedScheduleVersion: 1 })
   })
 
   it('saves account logging preferences and restores them after a reload', async () => {
