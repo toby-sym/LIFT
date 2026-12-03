@@ -3,7 +3,7 @@ import { Brand, Icon, type IconName } from './Studio'
 import { useLocalDay } from './dates'
 import { appVersion } from '../version'
 
-export type Page = 'today' | 'routines' | 'exercises' | 'review' | 'progress' | 'history'
+export type Page = 'today' | 'routines' | 'exercises' | 'review' | 'progress' | 'history' | 'settings'
 const navigation: { id: Page; label: string; icon: IconName }[] = [
   { id: 'today', label: 'Overview', icon: 'overview' },
   { id: 'routines', label: 'Routines', icon: 'routine' },
@@ -45,6 +45,11 @@ const titles: Record<
     label: 'TRAINING',
     title: 'History',
     description: 'Review completed sessions.',
+  },
+  settings: {
+    label: 'ACCOUNT',
+    title: 'Settings',
+    description: 'Choose which optional effort fields appear while logging a workout.',
   },
 }
 
@@ -163,6 +168,16 @@ export function AppShell({
             <span className="topbar-status">
               <i /> {hasActive ? 'Session in progress' : 'No active session'}
             </span>
+            <button
+              type="button"
+              className={`settings-shortcut ${page === 'settings' ? 'is-active' : ''}`}
+              aria-label="Settings"
+              aria-current={page === 'settings' ? 'page' : undefined}
+              onClick={() => navigate('settings')}
+            >
+              <Icon name="settings" size={18} />
+              <span>Settings</span>
+            </button>
             <button
               className="mobile-signout icon-button"
               aria-label="Sign out"

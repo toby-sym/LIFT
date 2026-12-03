@@ -176,6 +176,152 @@ public sealed class WorkoutFlowTests
     }
 
     [Fact]
+    public async Task Workout_logging_preferences_are_private_and_hidden_effort_values_survive_set_updates()
+    {
+        using var factory = new LiftFactory();
+        factory.Initialize();
+        using var alice = factory.CreateClient();
+        await RegisterAndSignIn(alice, "settings-alice@example.com");
+
+        var defaults = await alice.GetFromJsonAsync<JsonElement>("/api/me");
+        Assert.True(defaults.GetProperty("workoutLoggingSettings").GetProperty("showRpe").GetBoolean());
+        Assert.True(defaults.GetProperty("workoutLoggingSettings").GetProperty("showRir").GetBoolean());
+
+        var routineResponse = await alice.PostAsJsonAsync("/api/routines", new
+        {
+            name = "Upper A",
+            exercises = new[] { new { name = "Bench press", sets = 1, targetReps = 8 } }
+        });
+        Assert.Equal(HttpStatusCode.Created, routineResponse.StatusCode);
+        var routine = await routineResponse.Content.ReadFromJsonAsync<JsonElement>();
+        var routineId = routine.GetProperty("id").GetString();
+        var startResponse = await alice.PostAsJsonAsync("/api/sessions", new { routineId });
+        var session = await startResponse.Content.ReadFromJsonAsync<JsonElement>();
+        var sessionId = session.GetProperty("id").GetString();
+        var setId = session.GetProperty("exercises")[0].GetProperty("sets")[0].GetProperty("id").GetString();
+
+        var logged = await alice.PutAsJsonAsync($"/api/sessions/{sessionId}/sets/{setId}", new
+        {
+            weightKg = 60, reps = 8, completed = true, rpe = 8, rir = 2
+        });
+        Assert.Equal(HttpStatusCode.OK, logged.StatusCode);
+        var hide = await alice.PutAsJsonAsync("/api/me/workout-settings", new { showRpe = false, showRir = false });
+        Assert.Equal(HttpStatusCode.OK, hide.StatusCode);
+
+        var hiddenUpdate = await alice.PutAsJsonAsync($"/api/sessions/{sessionId}/sets/{setId}", new
+        {
+            weightKg = 62, reps = 8, completed = true, rpe = (decimal?)null, rir = (decimal?)null
+        });
+        Assert.Equal(HttpStatusCode.OK, hiddenUpdate.StatusCode);
+        var updatedSession = await hiddenUpdate.Content.ReadFromJsonAsync<JsonElement>();
+        var updatedSet = updatedSession.GetProperty("exercises")[0].GetProperty("sets")[0];
+        Assert.Equal(8m, updatedSet.GetProperty("rpe").GetDecimal());
+        Assert.Equal(2m, updatedSet.GetProperty("rir").GetDecimal());
+        Assert.Equal(HttpStatusCode.OK, (await alice.PostAsync($"/api/sessions/{sessionId}/finish", null)).StatusCode);
+
+        var savedRoutine = await alice.GetFromJsonAsync<JsonElement>("/api/routines");
+        Assert.Equal("Upper A", savedRoutine[0].GetProperty("name").GetString());
+        var history = await alice.GetFromJsonAsync<JsonElement>("/api/sessions/history");
+        var historicalSet = history[0].GetProperty("exercises")[0].GetProperty("sets")[0];
+        Assert.Equal(62m, historicalSet.GetProperty("weightKg").GetDecimal());
+        Assert.Equal(8m, historicalSet.GetProperty("rpe").GetDecimal());
+        Assert.Equal(2m, historicalSet.GetProperty("rir").GetDecimal());
+        var review = await alice.GetFromJsonAsync<JsonElement>("/api/training-review");
+        Assert.Equal(8m, review.GetProperty("current").GetProperty("averageRpe").GetDecimal());
+
+        using var bob = factory.CreateClient();
+        await RegisterAndSignIn(bob, "settings-bob@example.com");
+        var bobMe = await bob.GetFromJsonAsync<JsonElement>("/api/me");
+        Assert.True(bobMe.GetProperty("workoutLoggingSettings").GetProperty("showRpe").GetBoolean());
+        Assert.True(bobMe.GetProperty("workoutLoggingSettings").GetProperty("showRir").GetBoolean());
+        var bobSave = await bob.PutAsJsonAsync("/api/me/workout-settings", new { showRpe = true, showRir = false });
+        Assert.Equal(HttpStatusCode.OK, bobSave.StatusCode);
+        var aliceMe = await alice.GetFromJsonAsync<JsonElement>("/api/me");
+        Assert.False(aliceMe.GetProperty("workoutLoggingSettings").GetProperty("showRpe").GetBoolean());
+        Assert.False(aliceMe.GetProperty("workoutLoggingSettings").GetProperty("showRir").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Workout_performance_uses_completed_exact_variations_and_rep_matched_bests()
+    {
+        using var factory = new LiftFactory();
+        factory.Initialize();
+        using var client = factory.CreateClient();
+        await RegisterAndSignIn(client, "performance@example.com");
+
+        async Task<string> CreateRoutine(string name, string exerciseName, int targetReps = 8, string? exerciseId = null, int? targetDurationSeconds = null)
+        {
+            var response = await client.PostAsJsonAsync("/api/routines", new
+            {
+                name,
+                exercises = new[] { new { name = exerciseName, exerciseId, sets = 1, targetReps, targetDurationSeconds } }
+            });
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+            return body.GetProperty("id").GetString()!;
+        }
+
+        async Task<(string SessionId, string SetId)> StartWorkout(string routineId)
+        {
+            var response = await client.PostAsJsonAsync("/api/sessions", new { routineId });
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+            var sessionId = body.GetProperty("id").GetString()!;
+            var setId = body.GetProperty("exercises")[0].GetProperty("sets")[0].GetProperty("id").GetString()!;
+            return (sessionId, setId);
+        }
+
+        async Task LogAndFinish((string SessionId, string SetId) workout, decimal? weightKg, int? reps, int? durationSeconds = null)
+        {
+            var response = await client.PutAsJsonAsync($"/api/sessions/{workout.SessionId}/sets/{workout.SetId}", new
+            {
+                weightKg, reps, durationSeconds, completed = true
+            });
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await client.PostAsync($"/api/sessions/{workout.SessionId}/finish", null)).StatusCode);
+        }
+
+        var benchRoutine = await CreateRoutine("Bench", "Bench press");
+        var firstBench = await StartWorkout(benchRoutine);
+        var noHistory = await client.GetFromJsonAsync<JsonElement>($"/api/sessions/{firstBench.SessionId}/performance");
+        Assert.Empty(noHistory.GetProperty("exercises")[0].GetProperty("sessions").EnumerateArray());
+        await LogAndFinish(firstBench, 60m, 8);
+
+        var secondBench = await StartWorkout(benchRoutine);
+        await LogAndFinish(secondBench, 100m, 1);
+
+        var machineLibraryResponse = await client.PostAsJsonAsync("/api/exercises", new { name = "Machine chest press", kind = "strength" });
+        var machineLibrary = await machineLibraryResponse.Content.ReadFromJsonAsync<JsonElement>();
+        var machineRoutine = await CreateRoutine("Machine", "Machine chest press", exerciseId: machineLibrary.GetProperty("id").GetString());
+        var machineSession = await StartWorkout(machineRoutine);
+        await LogAndFinish(machineSession, 150m, 8);
+
+        var currentBench = await StartWorkout(benchRoutine);
+        var performance = await client.GetFromJsonAsync<JsonElement>($"/api/sessions/{currentBench.SessionId}/performance");
+        var bench = performance.GetProperty("exercises")[0];
+        Assert.Equal("Bench press", bench.GetProperty("name").GetString());
+        Assert.Equal(2, bench.GetProperty("sessions").GetArrayLength());
+        Assert.Equal(100m, bench.GetProperty("sessions")[0].GetProperty("sets")[0].GetProperty("weightKg").GetDecimal());
+        Assert.Equal(1, bench.GetProperty("sessions")[0].GetProperty("sets")[0].GetProperty("reps").GetInt32());
+        Assert.Equal(60m, bench.GetProperty("bestByReps").EnumerateArray().Single(item => item.GetProperty("reps").GetInt32() == 8).GetProperty("weightKg").GetDecimal());
+        Assert.DoesNotContain(bench.GetProperty("bestByReps").EnumerateArray(), item => item.GetProperty("weightKg").GetDecimal() == 150m);
+        Assert.Equal(HttpStatusCode.NoContent, (await client.DeleteAsync($"/api/sessions/{currentBench.SessionId}")).StatusCode);
+
+        var bike = await client.PostAsJsonAsync("/api/exercises", new { name = "Stationary bike", kind = "cardio" });
+        var bikeId = (await bike.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString();
+        var bikeRoutine = await CreateRoutine("Ride", "Stationary bike", targetReps: 1, exerciseId: bikeId, targetDurationSeconds: 600);
+        var bikePast = await StartWorkout(bikeRoutine);
+        await LogAndFinish(bikePast, null, null, 600);
+        var bikeCurrent = await StartWorkout(bikeRoutine);
+        var cardioPerformance = await client.GetFromJsonAsync<JsonElement>($"/api/sessions/{bikeCurrent.SessionId}/performance");
+        var cardio = cardioPerformance.GetProperty("exercises")[0];
+        Assert.Equal("cardio", cardio.GetProperty("kind").GetString());
+        Assert.Empty(cardio.GetProperty("bestByReps").EnumerateArray());
+        Assert.Equal(600, cardio.GetProperty("sessions")[0].GetProperty("sets")[0].GetProperty("durationSeconds").GetInt32());
+        Assert.True((await client.GetAsync($"/api/sessions/{bikeCurrent.SessionId}/performance")).IsSuccessStatusCode);
+    }
+
+    [Fact]
     public async Task Training_review_flags_repeated_performance_and_harder_effort_with_session_evidence()
     {
         using var factory = new LiftFactory();

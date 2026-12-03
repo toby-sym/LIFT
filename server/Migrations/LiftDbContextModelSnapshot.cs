@@ -323,6 +323,22 @@ namespace Lift.Api.Migrations
                     b.ToTable("WorkoutExerciseOptions");
                 });
 
+            modelBuilder.Entity("Lift.Api.WorkoutLoggingPreference", b =>
+                {
+                    b.Property<string>("OwnerId")
+                        .HasColumnType("text");
+
+                    b.Property<bool>("ShowRir")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("ShowRpe")
+                        .HasColumnType("boolean");
+
+                    b.HasKey("OwnerId");
+
+                    b.ToTable("WorkoutLoggingPreferences");
+                });
+
             modelBuilder.Entity("Lift.Api.WorkoutSession", b =>
                 {
                     b.Property<Guid>("Id")
@@ -728,6 +744,15 @@ namespace Lift.Api.Migrations
                         .IsRequired();
 
                     b.Navigation("ExerciseDefinition");
+                });
+
+            modelBuilder.Entity("Lift.Api.WorkoutLoggingPreference", b =>
+                {
+                    b.HasOne("Microsoft.AspNetCore.Identity.IdentityUser", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Lift.Api.WorkoutSession", b =>

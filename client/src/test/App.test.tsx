@@ -15,6 +15,8 @@ import {
   type Stats,
   type TrainingReview,
   type WorkoutSession,
+  type WorkoutLoggingSettings,
+  type WorkoutPerformance,
   type WorkoutSet,
 } from '../api'
 import { TrainingChart } from '../components/Studio'
@@ -227,6 +229,8 @@ let historyData: WorkoutSession[]
 let savedRoutine: Routine | null
 let createdExercise: (typeof exercises)[number] | null
 let failExerciseSave: boolean
+let workoutSettings: WorkoutLoggingSettings
+let performanceData: WorkoutPerformance
 
 beforeEach(() => {
   active = null
@@ -234,9 +238,16 @@ beforeEach(() => {
   savedRoutine = null
   createdExercise = null
   failExerciseSave = false
+  workoutSettings = { showRpe: true, showRir: true }
+  performanceData = { sessionId: 'session-1', exercises: [] }
   api.mockReset()
   api.mockImplementation(async (path, options) => {
-    if (path === '/api/me') return { email: 'test@example.test' }
+    if (path === '/api/me') return { email: 'test@example.test', workoutLoggingSettings: workoutSettings }
+    if (path === '/api/me/workout-settings' && options?.method === 'PUT') {
+      workoutSettings = JSON.parse(String(options.body))
+      return workoutSettings
+    }
+    if (path === '/api/sessions/session-1/performance') return performanceData
     if (path === '/api/routines' && options?.method === 'POST') {
       savedRoutine = routine
       return routine
@@ -340,14 +351,14 @@ beforeEach(() => {
       return historyData[0]
     }
     if (path.includes('/sets/')) {
+      const setId = path.split('/').at(-1)
+      const input = JSON.parse(String(options?.body))
       active = {
-        ...session,
-        exercises: [
-          {
-            ...session.exercises[0],
-            sets: [{ ...set, ...JSON.parse(String(options?.body)) }],
-          },
-        ],
+        ...active!,
+        exercises: active!.exercises.map(exercise => ({
+          ...exercise,
+          sets: exercise.sets.map(savedSet => savedSet.id === setId ? { ...savedSet, ...input } : savedSet),
+        })),
       }
       return active
     }
@@ -356,8 +367,9 @@ beforeEach(() => {
 })
 
 async function openApp() {
-  render(<App />)
+  const view = render(<App />)
   await screen.findByRole('heading', { name: 'Training overview' })
+  return view
 }
 function navigate(label: string) {
   fireEvent.click(
@@ -383,6 +395,147 @@ describe('Training studio', () => {
       body: JSON.stringify({ routineId: 'routine-1' }),
     })
     expect(screen.getByLabelText('Weight (kg)')).toBeTruthy()
+  })
+
+  it('saves account logging preferences and restores them after a reload', async () => {
+    const view = await openApp()
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    const rpe = screen.getByRole('switch', { name: 'Show RPE while logging' }) as HTMLInputElement
+    const rir = screen.getByRole('switch', { name: 'Show RIR while logging' }) as HTMLInputElement
+    fireEvent.click(rpe)
+    await waitFor(() => expect(rpe.checked).toBe(false))
+    await waitFor(() => expect(rir.disabled).toBe(false))
+    fireEvent.click(rir)
+    await waitFor(() => expect(rir.checked).toBe(false))
+    expect(api).toHaveBeenCalledWith('/api/me/workout-settings', {
+      method: 'PUT',
+      body: JSON.stringify({ showRpe: false, showRir: true }),
+    })
+    expect(api).toHaveBeenLastCalledWith('/api/me/workout-settings', {
+      method: 'PUT',
+      body: JSON.stringify({ showRpe: false, showRir: false }),
+    })
+    view.unmount()
+    await openApp()
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    expect((screen.getByRole('switch', { name: 'Show RPE while logging' }) as HTMLInputElement).checked).toBe(false)
+    expect((screen.getByRole('switch', { name: 'Show RIR while logging' }) as HTMLInputElement).checked).toBe(false)
+  })
+
+  it('keeps the active logger focused on weight, reps and save while preserving the timer and hidden effort values', async () => {
+    active = structuredClone(session)
+    active.exercises[0].sets[0] = { ...set, rpe: 8, rir: 2 }
+    workoutSettings = { showRpe: false, showRir: false }
+    performanceData = {
+      sessionId: 'session-1',
+      exercises: [{ workoutExerciseId: 'slot-1', exerciseId: 'cable', name: 'Cable incline press', kind: 'strength', sessions: [], bestByReps: [] }],
+    }
+    await openApp()
+    expect(screen.queryByLabelText('RPE')).toBeNull()
+    expect(screen.queryByLabelText('RIR')).toBeNull()
+    expect(screen.getByText('Optional effort and tempo')).toBeTruthy()
+    const weight = screen.getByLabelText('Weight (kg)') as HTMLInputElement
+    const reps = screen.getByLabelText('Reps / 8') as HTMLInputElement
+    expect(weight.getAttribute('inputmode')).toBe('decimal')
+    expect(reps.getAttribute('inputmode')).toBe('numeric')
+    weight.focus()
+    expect(document.activeElement).toBe(weight)
+    fireEvent.change(weight, { target: { value: '65' } })
+    reps.focus()
+    expect(document.activeElement).toBe(reps)
+    fireEvent.change(reps, { target: { value: '8' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Start rest timer at 1:30' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save set 1' }))
+    await waitFor(() => expect(api.mock.calls.some(([path, options]) => path === '/api/sessions/session-1/sets/set-1' && options?.method === 'PUT')).toBe(true))
+    const saveCall = api.mock.calls.find(([path, options]) => path === '/api/sessions/session-1/sets/set-1' && options?.method === 'PUT')!
+    const payload = JSON.parse(String(saveCall[1]?.body))
+    expect(payload.weightKg).toBe(65)
+    expect(payload.reps).toBe(8)
+    expect(payload.rpe).toBe(8)
+    expect(payload.rir).toBe(2)
+    expect(api.mock.calls.filter(([path]) => path === '/api/sessions/session-1/performance')).toHaveLength(1)
+    expect(screen.getByRole('button', { name: /Pause rest timer/ })).toBeTruthy()
+    expect((screen.getByLabelText('Weight (kg)') as HTMLInputElement).value).toBe('65')
+  })
+
+  it('shows previous performance at the exact rep count and only plots matching history', async () => {
+    active = structuredClone(session)
+    performanceData = {
+      sessionId: 'session-1',
+      exercises: [{
+        workoutExerciseId: 'slot-1', exerciseId: 'cable', name: 'Cable incline press', kind: 'strength',
+        sessions: [
+          { date: '2026-11-25', sets: [{ weightKg: 100, reps: 1, durationSeconds: null }, { weightKg: 62, reps: 8, durationSeconds: null }] },
+          { date: '2026-11-18', sets: [{ weightKg: 70, reps: 8, durationSeconds: null }] },
+        ],
+        bestByReps: [{ reps: 1, weightKg: 100 }, { reps: 8, weightKg: 70 }],
+      }],
+    }
+    await openApp()
+    await screen.findByText(/Last: 62 kg × 8/)
+    expect(screen.getByText(/Best @8: 70 kg/)).toBeTruthy()
+    fireEvent.click(screen.getByText('Show 8-rep trend'))
+    const points = screen.getAllByRole('button', { name: /kilograms by 8 reps/ })
+    expect(points).toHaveLength(2)
+    expect(screen.queryByRole('button', { name: /100 kilograms by 1 reps/ })).toBeNull()
+    fireEvent.click(points[0])
+    expect(screen.getByText(/70 kg × 8 reps/)).toBeTruthy()
+  })
+
+  it('labels a different-rep fallback and keeps the rep-matched best separate', async () => {
+    active = structuredClone(session)
+    performanceData = {
+      sessionId: 'session-1',
+      exercises: [{
+        workoutExerciseId: 'slot-1', exerciseId: 'cable', name: 'Cable incline press', kind: 'strength',
+        sessions: [
+          { date: '2026-11-25', sets: [{ weightKg: 100, reps: 1, durationSeconds: null }] },
+          { date: '2026-11-18', sets: [{ weightKg: 70, reps: 8, durationSeconds: null }] },
+        ],
+        bestByReps: [{ reps: 1, weightKg: 100 }, { reps: 8, weightKg: 70 }],
+      }],
+    }
+    await openApp()
+    await screen.findByText(/Last: 100 kg × 1 \(different reps\)/)
+    expect(screen.getByText(/Best @8: 70 kg/)).toBeTruthy()
+  })
+
+  it('keeps an empty history state light and gives cardio a non-weight performance summary', async () => {
+    active = structuredClone(session)
+    performanceData = {
+      sessionId: 'session-1',
+      exercises: [{ workoutExerciseId: 'slot-1', exerciseId: 'cable', name: 'Cable incline press', kind: 'strength', sessions: [], bestByReps: [] }],
+    }
+    await openApp()
+    await screen.findByText('No previous sets recorded')
+    fireEvent.click(screen.getByText('Show 8-rep trend'))
+    expect(screen.getByText('No completed sets at 8 reps yet.')).toBeTruthy()
+    expect(screen.queryByText(/ kg × /)).toBeNull()
+  })
+
+  it('shows cardio history without a weight or rep trend', async () => {
+    active = structuredClone(session)
+    active.exercises[0] = {
+      ...active.exercises[0],
+      name: 'Stationary bike',
+      exerciseId: 'bike',
+      kind: 'cardio',
+      options: [{ id: 'bike-option', exerciseId: 'bike', name: 'Stationary bike', kind: 'cardio', oneRepMaxKg: null }],
+      sets: [{ ...set, targetDurationSeconds: 600 }],
+    }
+    performanceData = {
+      sessionId: 'session-1',
+      exercises: [{
+        workoutExerciseId: 'slot-1', exerciseId: 'bike', name: 'Stationary bike', kind: 'cardio',
+        sessions: [{ date: '2026-11-25', sets: [{ weightKg: null, reps: null, durationSeconds: 600 }] }],
+        bestByReps: [],
+      }],
+    }
+    await openApp()
+    await screen.findByText('Last: 1 interval · 10:00')
+    expect(screen.queryByText(/Show .* trend/)).toBeNull()
+    expect(screen.queryByLabelText('Weight (kg)')).toBeNull()
+    expect(screen.queryByLabelText('Reps / 8')).toBeNull()
   })
 
   it('shows computed training review evidence while keeping the optional AI action off when unconfigured', async () => {

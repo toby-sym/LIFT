@@ -13,6 +13,8 @@ import {
   type TrainingReview,
   type TrainingReviewSummary,
   type WorkoutSession,
+  type WorkoutLoggingSettings,
+  type WorkoutPerformance,
   type WorkoutSet,
   type WorkoutSetInput,
 } from './api'
@@ -27,7 +29,8 @@ import {
   Modal,
 } from './components/Studio'
 import { sessionDate } from './components/dates'
-type Account = { email: string }
+type Account = { email: string; workoutLoggingSettings: WorkoutLoggingSettings }
+const defaultWorkoutLoggingSettings: WorkoutLoggingSettings = { showRpe: true, showRir: true }
 
 const dateLabel = (value: string) =>
   new Intl.DateTimeFormat(undefined, {
@@ -168,6 +171,17 @@ function App() {
       setTrainingReview(null)
       setExerciseLibrary([])
       setBodyweightEntries([])
+      setAccount(null)
+    })
+  }
+
+  async function saveWorkoutLoggingSettings(settings: WorkoutLoggingSettings) {
+    await run(async () => {
+      const saved = await request<WorkoutLoggingSettings>('/api/me/workout-settings', {
+        method: 'PUT',
+        body: json(settings),
+      })
+      setAccount(current => current ? { ...current, workoutLoggingSettings: saved } : current)
     })
   }
 
@@ -469,6 +483,7 @@ function App() {
           routines={routines}
           stats={stats}
           history={history}
+          settings={account?.workoutLoggingSettings ?? defaultWorkoutLoggingSettings}
           busy={busy}
           onNavigate={setPage}
           onStart={startWorkout}
@@ -519,6 +534,13 @@ function App() {
         />
       )}
       {page === 'history' && <HistoryPage history={history} exerciseLibrary={exerciseLibrary} onRefresh={loadData} />}
+      {page === 'settings' && account && (
+        <WorkoutLoggingSettingsPage
+          settings={account.workoutLoggingSettings ?? defaultWorkoutLoggingSettings}
+          busy={busy}
+          onSave={saveWorkoutLoggingSettings}
+        />
+      )}
     </AppShell>
   )
 }
@@ -666,6 +688,7 @@ function TodayPage({
   routines,
   stats,
   history,
+  settings,
   busy,
   onStart,
   onNew,
@@ -683,6 +706,7 @@ function TodayPage({
   routines: Routine[]
   stats: Stats
   history: WorkoutSession[]
+  settings: WorkoutLoggingSettings
   busy: boolean
   onStart: (routine: Routine) => void
   onNew: () => void
@@ -728,6 +752,7 @@ function TodayPage({
             onDiscard={onDiscard}
             onUpdateMovement={onUpdateMovement}
             onCreateExercise={onCreateExercise}
+            settings={settings}
           />
         )
       }
@@ -746,6 +771,7 @@ function WorkoutPanel({
   onDiscard,
   onUpdateMovement,
   onCreateExercise,
+  settings,
 }: {
   session: WorkoutSession
   exerciseLibrary: ExerciseDefinition[]
@@ -766,6 +792,7 @@ function WorkoutPanel({
   onDiscard: (id: string) => void
   onUpdateMovement: (sessionId: string, input: { slotId: string | null; exerciseId: string | null; sets?: number; confirmCorrection?: boolean; skip?: boolean }) => void
   onCreateExercise: (sessionId: string) => void
+  settings: WorkoutLoggingSettings
 }) {
   const [notes, setNotes] = useState(session.notes)
   const [rating, setRating] = useState(session.rating?.toString() ?? '')
@@ -774,6 +801,20 @@ function WorkoutPanel({
   const [pickerSlotId, setPickerSlotId] = useState<string | null>(null)
   const [selectedExerciseId, setSelectedExerciseId] = useState('')
   const [newSetCount, setNewSetCount] = useState('3')
+  const performanceKey = session.exercises
+    .filter(exercise => !exercise.skipped)
+    .map(exercise => `${exercise.id}:${exercise.exerciseId ?? `${exercise.kind}:${exercise.name.trim().toLocaleLowerCase()}`}`)
+    .join('|')
+  const [performanceResult, setPerformanceResult] = useState<{ key: string; data: WorkoutPerformance | null } | null>(null)
+  const performance = performanceResult?.key === performanceKey ? performanceResult.data : null
+  const performanceLoading = performanceResult?.key !== performanceKey
+  useEffect(() => {
+    let current = true
+    request<WorkoutPerformance>(`/api/sessions/${session.id}/performance`)
+      .then(result => { if (current) setPerformanceResult({ key: performanceKey, data: result }) })
+      .catch(() => { if (current) setPerformanceResult({ key: performanceKey, data: null }) })
+    return () => { current = false }
+  }, [session.id, performanceKey])
   const completed = session.exercises
     .flatMap((x) => x.sets)
     .filter((x) => x.completed).length
@@ -857,6 +898,13 @@ function WorkoutPanel({
           </p>
         </div>
       </div>
+      {!exercise.skipped && (
+        <WorkoutPreviousPerformance
+          exercise={exercise}
+          performance={performance?.exercises.find(item => item.workoutExerciseId === exercise.id) ?? null}
+          loading={performanceLoading}
+        />
+      )}
       {!exercise.skipped && exercise.options.length > 1 && (
         <label className="mb-4 block max-w-md text-xs font-semibold text-muted">
           Choose your exercise for this workout
@@ -888,7 +936,7 @@ function WorkoutPanel({
       <div className="space-y-2">
         {exercise.sets.map((set) => (
           <SetRow
-            key={`${exercise.exerciseId}:${set.id}:${set.weightKg}:${set.reps}:${set.rpe}:${set.rir}:${set.actualTempo}:${set.durationSeconds}:${set.heartRateBpm}:${set.resistanceLevel}:${set.rpm}:${set.completed}`}
+            key={`${exercise.exerciseId}:${set.id}`}
             set={set}
             kind={exercise.kind}
             oneRepMaxKg={exercise.oneRepMaxKg}
@@ -896,6 +944,9 @@ function WorkoutPanel({
             targetHeartRateMax={exercise.targetHeartRateMax}
             targetResistanceLevel={exercise.targetResistanceLevel}
             targetRpm={exercise.targetRpm}
+            isActiveLogger
+            showRpe={settings.showRpe}
+            showRir={settings.showRir}
             busy={busy}
             disabled={!exercise.exerciseId}
             onSave={(value) => onSaveSet(session.id, set.id, value)}
@@ -1113,6 +1164,9 @@ function SetRow({
   busy,
   disabled,
   onSave,
+  isActiveLogger = false,
+  showRpe = true,
+  showRir = true,
 }: {
   set: WorkoutSet
   kind: ExerciseKind
@@ -1124,6 +1178,9 @@ function SetRow({
   busy: boolean
   disabled: boolean
   onSave: (value: WorkoutSetInput) => void
+  isActiveLogger?: boolean
+  showRpe?: boolean
+  showRir?: boolean
 }) {
   const [weight, setWeight] = useState(set.weightKg?.toString() ?? '')
   const [reps, setReps] = useState(set.reps?.toString() ?? '')
@@ -1154,6 +1211,30 @@ function SetRow({
     completed,
   })
 
+  if (kind === 'cardio' && isActiveLogger)
+    return (
+      <div className={`set-row active-set-row active-cardio-set grid gap-3 rounded-xl p-3 ${set.completed ? 'set-complete' : 'bg-paper'}`}>
+        <div className="set-row-index">{set.order + 1}</div>
+        <label className="text-xs font-semibold text-muted">
+          Duration (seconds)
+          {set.targetDurationSeconds != null && <span className="block font-normal">Target {durationLabel(set.targetDurationSeconds)}</span>}
+          <input className="field mt-1 !bg-surface" type="number" min="0" max="14400" inputMode="numeric" value={duration} onChange={event => setDuration(event.target.value)} disabled={disabled} aria-label={`Duration for set ${set.order + 1} in seconds`} />
+        </label>
+        <div className="active-set-actions">
+          <button type="button" className="button-quiet min-h-12" disabled={busy || disabled} aria-label={`Save set ${set.order + 1}`} onClick={() => onSave(value(set.completed))}>Save</button>
+          <button type="button" className={`min-h-12 rounded-xl px-3 py-2 text-sm font-bold ${set.completed ? 'bg-accent/15 text-accent' : 'bg-accent text-deep'}`} disabled={busy || disabled} onClick={() => onSave(value(!set.completed))}>{set.completed ? '✓ Done' : 'Complete'}</button>
+        </div>
+        <details className="optional-set-details">
+          <summary>Optional interval details</summary>
+          <div className="optional-set-fields">
+            <label className="text-xs font-semibold text-muted">Heart rate (bpm)<input className="field mt-1 !bg-surface" type="number" min="30" max="240" inputMode="numeric" value={heartRate} onChange={event => setHeartRate(event.target.value)} disabled={disabled} /></label>
+            <label className="text-xs font-semibold text-muted">Resistance<input className="field mt-1 !bg-surface" type="number" min="0" max="9999.99" step="0.1" inputMode="decimal" value={resistance} onChange={event => setResistance(event.target.value)} disabled={disabled} /></label>
+            <label className="text-xs font-semibold text-muted">RPM<input className="field mt-1 !bg-surface" type="number" min="0" max="300" step="0.1" inputMode="decimal" value={rpm} onChange={event => setRpm(event.target.value)} disabled={disabled} /></label>
+          </div>
+        </details>
+      </div>
+    )
+
   if (kind === 'cardio')
     return (
       <div
@@ -1174,6 +1255,7 @@ function SetRow({
             type="number"
             min="0"
             max="14400"
+            inputMode="numeric"
             value={duration}
             onChange={(e) => setDuration(e.target.value)}
             disabled={disabled}
@@ -1191,6 +1273,7 @@ function SetRow({
             type="number"
             min="30"
             max="240"
+            inputMode="numeric"
             value={heartRate}
             onChange={(e) => setHeartRate(e.target.value)}
             disabled={disabled}
@@ -1209,6 +1292,7 @@ function SetRow({
             min="0"
             max="9999.99"
             step="0.1"
+            inputMode="decimal"
             value={resistance}
             onChange={(e) => setResistance(e.target.value)}
             disabled={disabled}
@@ -1225,6 +1309,7 @@ function SetRow({
             min="0"
             max="300"
             step="0.1"
+            inputMode="decimal"
             value={rpm}
             onChange={(e) => setRpm(e.target.value)}
             disabled={disabled}
@@ -1252,6 +1337,34 @@ function SetRow({
     )
 
   return (
+    isActiveLogger ? (
+      <div className={`set-row active-set-row grid gap-3 rounded-xl p-3 ${set.completed ? 'set-complete' : 'bg-paper'}`}>
+        <div className="set-row-index">{set.order + 1}</div>
+        <div className="active-set-primary">
+          <label className="text-xs font-semibold text-muted">
+            {kind === 'bodyweight' ? 'Added load (kg)' : 'Weight (kg)'}
+            <input className="field mt-1 !bg-surface" type="number" min="0" max="9999.99" step="0.25" inputMode="decimal" value={weight} onChange={event => setWeight(event.target.value)} disabled={disabled} placeholder={kind === 'bodyweight' ? 'Optional' : undefined} />
+          </label>
+          <label className="text-xs font-semibold text-muted">
+            Reps <span className="font-normal">/ {set.targetReps}</span>
+            <input className="field mt-1 !bg-surface" type="number" min="0" max="1000" step="1" inputMode="numeric" value={reps} onChange={event => setReps(event.target.value)} disabled={disabled} />
+          </label>
+        </div>
+        <div className="active-set-actions">
+          <button type="button" className="button-quiet min-h-12" disabled={busy || disabled} aria-label={`Save set ${set.order + 1}`} onClick={() => onSave(value(set.completed))}>Save</button>
+          <button type="button" className={`min-h-12 rounded-xl px-3 py-2 text-sm font-bold ${set.completed ? 'bg-accent/15 text-accent' : 'bg-accent text-deep'}`} disabled={busy || disabled} onClick={() => onSave(value(!set.completed))}>{set.completed ? '✓ Done' : 'Complete'}</button>
+        </div>
+        <details className="optional-set-details">
+          <summary>Optional effort and tempo</summary>
+          <div className="optional-set-fields">
+            {showRpe && <label className="text-xs font-semibold text-muted">RPE<input className="field mt-1 !bg-surface" type="number" min="1" max="10" step="0.5" inputMode="decimal" value={rpe} onChange={event => setRpe(event.target.value)} disabled={disabled} placeholder="—" /></label>}
+            {showRir && <label className="text-xs font-semibold text-muted">RIR<input className="field mt-1 !bg-surface" type="number" min="0" max="10" step="0.5" inputMode="decimal" value={rir} onChange={event => setRir(event.target.value)} disabled={disabled} placeholder="—" /></label>}
+            <label className="text-xs font-semibold text-muted">Actual tempo<input className="field mt-1 !bg-surface" value={actualTempo} onChange={event => setActualTempo(event.target.value)} disabled={disabled} maxLength={20} placeholder="3-1-1" /></label>
+          </div>
+          {(set.estimatedOneRmKg != null || set.percentageOfOneRm != null) && <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs font-semibold text-muted">{set.percentageOfOneRm != null && <span>{set.percentageOfOneRm}% {oneRepMaxKg ? 'of entered 1RM' : 'of estimated 1RM'}</span>}{set.estimatedOneRmKg != null && <span>Estimated 1RM: {set.estimatedOneRmKg} kg</span>}</div>}
+        </details>
+      </div>
+    ) : (
     <div
       className={`set-row grid grid-cols-[28px_1fr_1fr] items-end gap-2 rounded-xl p-3 sm:grid-cols-[36px_repeat(5,minmax(62px,1fr))_auto] ${set.completed ? 'set-complete' : 'bg-paper'}`}
     >
@@ -1358,6 +1471,118 @@ function SetRow({
         </div>
       )}
     </div>
+    )
+  )
+}
+
+function WorkoutPreviousPerformance({
+  exercise,
+  performance,
+  loading,
+}: {
+  exercise: WorkoutSession['exercises'][number]
+  performance: WorkoutPerformance['exercises'][number] | null
+  loading: boolean
+}) {
+  const [selectedPoint, setSelectedPoint] = useState<number | null>(null)
+  const targetReps = exercise.sets.find(set => !set.completed)?.targetReps ?? exercise.sets[0]?.targetReps ?? 0
+  const latest = performance?.sessions[0]
+  const best = performance?.bestByReps.find(item => item.reps === targetReps)
+  const exactLastSet = latest?.sets.filter(set => set.reps === targetReps).at(-1)
+  const fallbackLastSet = latest?.sets.filter(set => set.reps != null).at(-1)
+  const lastSet = exactLastSet ?? fallbackLastSet
+  const trendPoints = performance && performance.kind !== 'cardio' && targetReps > 0
+    ? performance.sessions.slice().reverse().flatMap((session) => {
+      const matching = session.sets.filter(set => set.reps === targetReps && set.weightKg != null)
+      if (matching.length === 0) return []
+      const point = matching.at(-1)!
+      return [{ date: session.date, reps: targetReps, weightKg: point.weightKg! }]
+    })
+    : []
+
+  let lastLabel = ''
+  if (performance?.kind === 'cardio') {
+    if (latest) {
+      const intervals = latest.sets.length
+      const seconds = latest.sets.reduce((total, set) => total + (set.durationSeconds ?? 0), 0)
+      lastLabel = `Last: ${intervals} ${intervals === 1 ? 'interval' : 'intervals'} · ${durationLabel(seconds)}`
+    } else lastLabel = 'No previous cardio session'
+  } else if (latest && lastSet) {
+    const loadLabel = performance?.kind === 'bodyweight'
+      ? lastSet.weightKg == null || lastSet.weightKg === 0 ? 'bodyweight only' : `bodyweight + ${lastSet.weightKg} kg`
+      : lastSet.weightKg == null ? 'load not recorded' : `${lastSet.weightKg} kg`
+    lastLabel = `Last: ${loadLabel} × ${lastSet.reps}${exactLastSet ? '' : ' (different reps)'}`
+  } else if (!loading && !performance?.sessions.length) {
+    lastLabel = 'No previous sets recorded'
+  }
+
+  const maxLoad = Math.max(1, ...trendPoints.map(point => point.weightKg))
+  const chartPoints = trendPoints.map((point, index) => ({
+    ...point,
+    x: trendPoints.length === 1 ? 120 : 8 + index * (224 / (trendPoints.length - 1)),
+    y: 46 - point.weightKg / maxLoad * 38,
+  }))
+  const line = chartPoints.map(point => `${point.x},${point.y}`).join(' ')
+  const selected = selectedPoint == null ? null : trendPoints[selectedPoint]
+
+  return (
+    <div className="workout-previous-performance" aria-live="polite">
+      <p className="performance-summary">
+        {loading ? 'Loading previous performance…' : lastLabel || (performance ? 'No previous sets recorded' : 'Previous performance unavailable')}
+        {best && <span> · Best @{targetReps}: {performance?.kind === 'bodyweight' ? best.weightKg === 0 ? 'bodyweight only' : `+${best.weightKg} kg added` : `${best.weightKg} kg`}</span>}
+      </p>
+      {performance?.kind !== 'cardio' && performance && (
+        <details className="mini-trend">
+          <summary>Show {targetReps}-rep trend</summary>
+          {trendPoints.length === 0 ? (
+            <p className="mini-trend-empty">No completed sets at {targetReps} reps yet.</p>
+          ) : (
+            <>
+              <svg className="mini-trend-chart" viewBox="0 0 240 52" role="img" aria-label={`Weight trend for completed ${targetReps}-rep sets`}>
+                {chartPoints.length > 1 && <polyline points={line} fill="none" stroke="currentColor" strokeWidth="2" vectorEffect="non-scaling-stroke" />}
+                {chartPoints.map((point, index) => <circle key={`${point.date}:${index}`} cx={point.x} cy={point.y} r="3.5" fill="currentColor" />)}
+              </svg>
+              <div className="mini-trend-points">
+                {trendPoints.map((point, index) => (
+                  <button type="button" key={`${point.date}:${index}`} aria-pressed={selectedPoint === index} aria-label={`${dateLabel(point.date)}: ${point.weightKg} kilograms by ${point.reps} reps`} onClick={() => setSelectedPoint(index)}>
+                    {new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(new Date(`${point.date}T12:00:00`))}
+                  </button>
+                ))}
+              </div>
+              {selected && <p className="mini-trend-selection">{dateLabel(selected.date)} · {performance.kind === 'bodyweight' ? selected.weightKg === 0 ? 'bodyweight only' : `bodyweight + ${selected.weightKg} kg` : `${selected.weightKg} kg`} × {selected.reps} reps</p>}
+            </>
+          )}
+        </details>
+      )}
+    </div>
+  )
+}
+
+function WorkoutLoggingSettingsPage({
+  settings,
+  busy,
+  onSave,
+}: {
+  settings: WorkoutLoggingSettings
+  busy: boolean
+  onSave: (settings: WorkoutLoggingSettings) => Promise<void>
+}) {
+  return (
+    <section className="card workout-settings-card">
+      <p className="eyebrow">WORKOUT LOGGER</p>
+      <h2 className="mt-2 text-xl font-black">Optional effort fields</h2>
+      <p className="mt-2 max-w-2xl text-sm leading-6 text-muted">Choose which fields appear while logging sets. Hiding a field keeps its saved values in your workout history and training review.</p>
+      <div className="workout-setting-list">
+        <label className="workout-setting-row">
+          <span><strong>RPE</strong><small>Rate of perceived exertion</small></span>
+          <input type="checkbox" role="switch" aria-label="Show RPE while logging" checked={settings.showRpe} disabled={busy} onChange={event => void onSave({ ...settings, showRpe: event.target.checked })} />
+        </label>
+        <label className="workout-setting-row">
+          <span><strong>RIR</strong><small>Repetitions in reserve</small></span>
+          <input type="checkbox" role="switch" aria-label="Show RIR while logging" checked={settings.showRir} disabled={busy} onChange={event => void onSave({ ...settings, showRir: event.target.checked })} />
+        </label>
+      </div>
+    </section>
   )
 }
 

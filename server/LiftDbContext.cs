@@ -15,6 +15,7 @@ public sealed class LiftDbContext(DbContextOptions<LiftDbContext> options) : Ide
     public DbSet<WorkoutExercise> WorkoutExercises => Set<WorkoutExercise>();
     public DbSet<WorkoutExerciseOption> WorkoutExerciseOptions => Set<WorkoutExerciseOption>();
     public DbSet<WorkoutSet> WorkoutSets => Set<WorkoutSet>();
+    public DbSet<WorkoutLoggingPreference> WorkoutLoggingPreferences => Set<WorkoutLoggingPreference>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -102,6 +103,11 @@ public sealed class LiftDbContext(DbContextOptions<LiftDbContext> options) : Ide
             entity.Property(x => x.ResistanceLevel).HasPrecision(7, 2);
             entity.Property(x => x.Rpm).HasPrecision(7, 2);
             entity.HasIndex(x => new { x.ExerciseId, x.Order });
+        });
+        modelBuilder.Entity<WorkoutLoggingPreference>(entity =>
+        {
+            entity.HasKey(x => x.OwnerId);
+            entity.HasOne<IdentityUser>().WithMany().HasForeignKey(x => x.OwnerId).OnDelete(DeleteBehavior.Cascade);
         });
     }
 }
@@ -237,4 +243,11 @@ public sealed class WorkoutSet
     public decimal? ResistanceLevel { get; set; }
     public decimal? Rpm { get; set; }
     public bool Completed { get; set; }
+}
+
+public sealed class WorkoutLoggingPreference
+{
+    public required string OwnerId { get; set; }
+    public bool ShowRpe { get; set; } = true;
+    public bool ShowRir { get; set; } = true;
 }
