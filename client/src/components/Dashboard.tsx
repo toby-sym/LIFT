@@ -1,5 +1,6 @@
 import type { CSSProperties, ReactNode } from 'react'
 import type { Routine, Stats, WorkoutSession } from '../api'
+import { sessionDate } from './dates'
 import {
   ActivityCalendar,
   Icon,
@@ -135,9 +136,7 @@ export function Dashboard({
                   <span className="recent-session-copy">
                     <strong>{s.name}</strong>
                     <span>
-                      {new Date(
-                        s.completedAt ?? s.startedAt,
-                      ).toLocaleDateString(undefined, {
+                      {sessionDate(s).toLocaleDateString(undefined, {
                         month: 'short',
                         day: 'numeric',
                       })}{' '}

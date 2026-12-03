@@ -174,6 +174,8 @@ public sealed class WorkoutSession
     public required string Name { get; set; }
     public DateTime StartedAt { get; set; } = DateTime.UtcNow;
     public DateTime? CompletedAt { get; set; }
+    public DateTime? WorkoutDay { get; set; }
+    public DateTime? EffectiveDate => WorkoutDay ?? CompletedAt;
     public bool ExcludedFromStats { get; set; }
     public string Notes { get; set; } = "";
     public int? Rating { get; set; }
@@ -189,6 +191,7 @@ public sealed class WorkoutExercise
     public Guid? ExerciseDefinitionId { get; set; }
     public Guid? GroupId { get; set; }
     public int Order { get; set; }
+    public bool Skipped { get; set; }
     public string? SlotName { get; set; }
     public required string Name { get; set; }
     public string Kind { get; set; } = "strength";

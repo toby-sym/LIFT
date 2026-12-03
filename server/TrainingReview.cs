@@ -88,17 +88,17 @@ public static class TrainingReviewAnalysis
         var previousStart = currentStart.AddDays(-28);
         var sessions = source
             .Where(session => session.CompletedAt.HasValue && !session.ExcludedFromStats)
-            .OrderBy(session => session.CompletedAt)
+            .OrderBy(session => session.EffectiveDate)
             .ToList();
 
-        var current = sessions.Where(x => x.CompletedAt >= currentStart && x.CompletedAt < end).ToList();
-        var previous = sessions.Where(x => x.CompletedAt >= previousStart && x.CompletedAt < currentStart).ToList();
+        var current = sessions.Where(x => x.EffectiveDate >= currentStart && x.EffectiveDate < end).ToList();
+        var previous = sessions.Where(x => x.EffectiveDate >= previousStart && x.EffectiveDate < currentStart).ToList();
         var weeks = Enumerable.Range(0, 8)
             .Select(index =>
             {
                 var from = previousStart.AddDays(index * 7);
                 var to = from.AddDays(7);
-                var periodSessions = sessions.Where(x => x.CompletedAt >= from && x.CompletedAt < to).ToList();
+                var periodSessions = sessions.Where(x => x.EffectiveDate >= from && x.EffectiveDate < to).ToList();
                 var metrics = Measure(periodSessions, from, to.AddDays(-1));
                 return new TrainingWeek(from, to, metrics.Workouts, metrics.Sets, metrics.TonnageKg,
                     metrics.TonnageComplete, metrics.DurationSeconds);
@@ -152,7 +152,7 @@ public static class TrainingReviewAnalysis
         DateTime to)
     {
         var rows = sessions
-            .Where(session => session.CompletedAt >= from && session.CompletedAt < to)
+            .Where(session => session.EffectiveDate >= from && session.EffectiveDate < to)
             .SelectMany(session => session.Exercises
                 .Where(exercise => exercise.Sets.Any(set => set.Completed))
                 .Select(exercise => new { Session = session, Exercise = exercise }))
@@ -166,7 +166,7 @@ public static class TrainingReviewAnalysis
                 .OrderBy(x => x.Date)
                 .TakeLast(8)
                 .ToList();
-            var first = group.OrderByDescending(row => row.Session.CompletedAt).First().Exercise;
+            var first = group.OrderByDescending(row => row.Session.EffectiveDate).First().Exercise;
             return new ExerciseTrend(VariationKey(first), first.ExerciseDefinitionId, first.Name, first.Kind, observations);
         })
         .OrderByDescending(x => x.Observations.LastOrDefault()?.Date)
@@ -205,7 +205,7 @@ public static class TrainingReviewAnalysis
                 Effort(x.Set)!.Value))
             .ToList();
         return new ExerciseObservation(
-            DateTime.SpecifyKind(session.CompletedAt!.Value.Date, DateTimeKind.Utc),
+            DateTime.SpecifyKind(session.EffectiveDate!.Value.Date, DateTimeKind.Utc),
             loadedSets.FirstOrDefault()?.Load,
             loadedSets.FirstOrDefault()?.Reps,
             sets.Sum(x => x.Set.Reps ?? 0),

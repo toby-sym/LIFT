@@ -79,6 +79,7 @@ export type WorkoutSession = {
   name: string
   startedAt: string
   completedAt: string | null
+  workoutDate: string | null
   excludedFromStats: boolean
   notes: string
   rating: number | null
@@ -89,6 +90,7 @@ export type WorkoutSession = {
     id: string
     name: string
     groupId: string | null
+    skipped: boolean
     groupType: 'superset' | 'tri-set' | 'giant set' | null
     slotName: string
     order: number

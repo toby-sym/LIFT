@@ -248,6 +248,9 @@ namespace Lift.Api.Migrations
                     b.Property<Guid>("SessionId")
                         .HasColumnType("uuid");
 
+                    b.Property<bool>("Skipped")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("SlotName")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
@@ -358,6 +361,9 @@ namespace Lift.Api.Migrations
                         .HasColumnType("uuid");
 
                     b.Property<DateTime>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("WorkoutDay")
                         .HasColumnType("timestamp with time zone");
 
                     b.HasKey("Id");
