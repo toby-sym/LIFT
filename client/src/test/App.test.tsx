@@ -13,7 +13,9 @@ import {
   type ExerciseDefinition,
   type Routine,
   type Stats,
-  type TrainingReview,
+  type ReviewConversationData,
+  type ReviewConversationSummary,
+  type ReviewSnapshot,
   type WorkoutSession,
   type WorkoutLoggingSettings,
   type WorkoutPerformance,
@@ -155,75 +157,29 @@ const stats: Stats = {
   personalRecords: [],
   sessionTonnageRecordKg: null,
 }
-const trainingReview: TrainingReview = {
-  generatedAt: date,
-  current: {
-    from: date,
-    to: date,
-    workouts: 4,
-    sets: 28,
-    tonnageKg: 4200,
-    tonnageComplete: true,
-    durationSeconds: 5400,
-    averageRating: 4,
-    averageRpe: 7.5,
-  },
-  previous: {
-    from: date,
-    to: date,
-    workouts: 3,
-    sets: 22,
-    tonnageKg: 3600,
-    tonnageComplete: true,
-    durationSeconds: 4500,
-    averageRating: 3.5,
-    averageRpe: 7,
-  },
-  weeks: Array.from({ length: 8 }, (_, index) => ({
-    from: new Date(Date.now() - (8 - index) * 7 * 86400000).toISOString(),
-    to: date,
-    workouts: index % 2,
-    sets: index === 7 ? 8 : index,
-    tonnageKg: null,
-    tonnageComplete: true,
-    durationSeconds: 1800,
-  })),
-  exerciseTrends: [
-    {
-      variationKey: 'id:cable',
-      exerciseId: 'cable',
-      name: 'Cable incline press',
-      kind: 'strength',
-      observations: [
-        {
-          date,
-          bestLoadKg: 60,
-          bestSetReps: 8,
-          totalReps: 24,
-          totalDurationSeconds: 0,
-          estimatedOneRmKg: 76,
-          averageRpe: 8,
-          volumeKg: 1440,
-          volumeComplete: true,
-          sets: 3,
-        },
-      ],
-    },
-  ],
-  signals: [
-    {
-      id: 'repeat-cable',
-      type: 'repeated_performance',
-      exerciseId: 'cable',
-      exerciseName: 'Cable incline press',
-      title: 'Possible plateau: performance has repeated',
-      detail: 'The same marker appeared in three sessions.',
-      evidence: ['10 Oct: 76 kg', '17 Oct: 76 kg', '24 Oct: 76 kg'],
-    },
-  ],
-  movementMix: [{ kind: 'strength', sets: 28, sharePercent: 100 }],
-  aiSummaryAvailable: false,
+const reviewSessionId = '11111111-1111-4111-8111-111111111111'
+const localIsoDate = (value: Date) => `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`
+function initialReviewRange() {
+  const end = new Date()
+  const start = new Date(end.getFullYear(), end.getMonth(), end.getDate())
+  start.setDate(start.getDate() - 6)
+  return { startDate: localIsoDate(start), endDate: localIsoDate(end) }
 }
+function makeReviewSnapshot(startDate: string, endDate: string): ReviewSnapshot {
+  return {
+    startDate, endDate,
+    current: { workouts: 1, completedSets: 3, tonnageKg: 720, tonnageComplete: true, durationSeconds: 2700, averageRating: null, averageRpe: null },
+    previous: { workouts: 0, completedSets: 0, tonnageKg: null, tonnageComplete: true, durationSeconds: 0, averageRating: null, averageRpe: null },
+    workouts: [{ sessionId: reviewSessionId, date: startDate, name: 'Upper A', completedSets: 3, totalReps: 24, tonnageKg: 720, tonnageComplete: true, routineBased: true }],
+    planComparisons: [{ sessionId: reviewSessionId, date: startDate, routineName: 'Upper A', loggedAsPlanned: 1, replacements: 1, explicitSkips: 0, noCompletedSetRecorded: 0, movements: [
+      { planned: 'Cable incline press', logged: 'Machine incline press', plannedSets: 3, targetReps: 8, status: 'Logged replacement' },
+    ] }],
+  }
+}
+let savedReview: ReviewConversationData | null
+let savedReviewList: ReviewConversationSummary[]
+let reviewModelCalls: number
+
 let active: WorkoutSession | null
 let historyData: WorkoutSession[]
 let savedRoutine: Routine | null
@@ -231,6 +187,14 @@ let createdExercise: (typeof exercises)[number] | null
 let failExerciseSave: boolean
 let workoutSettings: WorkoutLoggingSettings
 let performanceData: WorkoutPerformance
+
+function makeSavedReview(startDate: string, endDate: string, messages: ReviewConversationData['messages'] = []): ReviewConversationData {
+  return {
+    conversation: { id: 'review-1111', title: 'How did I do?', startDate, endDate, timeZoneId: 'UTC', updatedAt: date },
+    snapshot: makeReviewSnapshot(startDate, endDate),
+    messages,
+  }
+}
 
 beforeEach(() => {
   active = null
@@ -240,6 +204,9 @@ beforeEach(() => {
   failExerciseSave = false
   workoutSettings = { showRpe: true, showRir: true }
   performanceData = { sessionId: 'session-1', exercises: [] }
+  savedReview = null
+  savedReviewList = []
+  reviewModelCalls = 0
   api.mockReset()
   api.mockImplementation(async (path, options) => {
     if (path === '/api/me') return { email: 'test@example.test', workoutLoggingSettings: workoutSettings }
@@ -256,13 +223,43 @@ beforeEach(() => {
       return savedRoutine ? [savedRoutine] : [routine]
     if (path === '/api/sessions/active') return active
     if (path === '/api/sessions/history') return historyData
+    if (path === `/api/sessions/${reviewSessionId}/history` && !options?.method)
+      return { ...structuredClone(session), id: reviewSessionId, completedAt: date, workoutDate: '2026-11-30' }
     if (path === '/api/sessions/session-1/history' && options?.method === 'PUT') {
       historyData = [{ ...historyData[0], ...JSON.parse(String(options.body)) }]
       return null
     }
     if (path === '/api/stats') return stats
-    if (path === '/api/training-review') return trainingReview
-    if (path === '/api/training-review/summary') return { summary: 'You completed four sessions and added six work sets.' }
+    if (path.startsWith('/api/review/snapshot?')) {
+      const query = new URLSearchParams(path.split('?')[1])
+      return makeReviewSnapshot(query.get('startDate')!, query.get('endDate')!)
+    }
+    if (path === '/api/review/conversations' && options?.method === 'POST') {
+      const input = JSON.parse(String(options.body))
+      savedReview = makeSavedReview(input.startDate, input.endDate)
+      savedReviewList = [savedReview.conversation, ...savedReviewList]
+      return savedReview
+    }
+    if (path === '/api/review/conversations' && !options?.method) return savedReviewList
+    if (path.match(/^\/api\/review\/conversations\/[^/]+$/) && !options?.method) return savedReview
+    if (path.match(/^\/api\/review\/conversations\/[^/]+$/) && options?.method === 'DELETE') {
+      savedReview = null
+      savedReviewList = []
+      return null
+    }
+    if (path.endsWith('/scope') && options?.method === 'PUT') {
+      const input = JSON.parse(String(options.body))
+      savedReview = makeSavedReview(input.startDate, input.endDate, savedReview?.messages)
+      return savedReview
+    }
+    if (path.endsWith('/messages') && options?.method === 'POST') {
+      reviewModelCalls++
+      const input = JSON.parse(String(options.body))
+      const userMessage = { id: `review-user-${reviewModelCalls}`, sequence: reviewModelCalls * 2 - 1, scopeVersion: 1, role: 'user' as const, content: input.question, createdAt: date, evidence: [] }
+      const assistantMessage = { id: `review-assistant-${reviewModelCalls}`, sequence: reviewModelCalls * 2, scopeVersion: 1, role: 'assistant' as const, content: 'Your records show one completed session. [E1]', createdAt: date, evidence: [{ evidenceId: 'E1', sessionId: reviewSessionId, label: 'Nov 30 · Workout' }] }
+      savedReview = makeSavedReview(savedReview!.conversation.startDate, savedReview!.conversation.endDate, [...savedReview!.messages, userMessage, assistantMessage])
+      return { conversation: savedReview, errorCode: null, errorMessage: null }
+    }
     if (path === '/api/exercises' && options?.method === 'POST') {
       if (failExerciseSave)
         throw new Error('That exercise name is already in your library.')
@@ -538,28 +535,57 @@ describe('Training studio', () => {
     expect(screen.queryByLabelText('Reps / 8')).toBeNull()
   })
 
-  it('shows computed training review evidence while keeping the optional AI action off when unconfigured', async () => {
+  it('loads a factual seven-day Review snapshot without calling the model', async () => {
     await openApp()
     navigate('Training review')
-    await screen.findByRole('heading', { name: 'Your training, in context' })
-    expect(screen.getByText('Completed sessions')).toBeTruthy()
-    expect(screen.getByText('Possible plateau: performance has repeated')).toBeTruthy()
-    expect(screen.getAllByText('Cable incline press')).toHaveLength(2)
-    expect(screen.getByText(/does not represent muscle-group balance/i)).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Write my training review' }).hasAttribute('disabled')).toBe(true)
+    await screen.findByRole('heading', { name: 'Training review chat' })
+    expect(screen.getByRole('heading', { name: 'A quick snapshot' })).toBeTruthy()
+    expect(screen.getByText(/Logged replacement/)).toBeTruthy()
+    expect(screen.getByText(/limited set of computed totals/i)).toBeTruthy()
+    const call = api.mock.calls.find(([path]) => path.startsWith('/api/review/snapshot?'))
+    expect(call).toBeTruthy()
+    const query = new URLSearchParams(call![0].split('?')[1])
+    expect(query.get('startDate')).toBe(initialReviewRange().startDate)
+    expect(query.get('endDate')).toBe(initialReviewRange().endDate)
+    expect(api.mock.calls.some(([path]) => path.endsWith('/messages'))).toBe(false)
+    expect(reviewModelCalls).toBe(0)
   })
 
-  it('requests the optional summary only after the user chooses it', async () => {
-    trainingReview.aiSummaryAvailable = true
+  it('updates the visible date range and calls AI only after a focused starter is sent', async () => {
+    await openApp()
+    navigate('Training review')
+    await screen.findByRole('heading', { name: 'Training review chat' })
+    fireEvent.change(screen.getByLabelText('Review start date'), { target: { value: '2026-11-30' } })
+    fireEvent.change(screen.getByLabelText('Review end date'), { target: { value: '2026-12-02' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Update range' }))
+    await waitFor(() => expect(screen.getAllByText('Nov 30, 2026 – Dec 2, 2026').length).toBeGreaterThan(0))
+    expect(api.mock.calls.some(([path]) => path.startsWith('/api/review/snapshot?startDate=2026-11-30&endDate=2026-12-02'))).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'How did I do against my plan?' }))
+    await screen.findByText('Your records show one completed session. [E1]')
+    expect(reviewModelCalls).toBe(1)
+    expect(api.mock.calls.some(([path, options]) => path.endsWith('/messages') && options?.method === 'POST')).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Nov 30 · Workout' }))
+    await screen.findByRole('heading', { name: 'Recent workouts' })
+    expect(api.mock.calls.some(([path]) => path === `/api/sessions/${reviewSessionId}/history`)).toBe(true)
+  })
+
+  it('reopens a saved review with its stored scope and deletes its conversation', async () => {
+    const message = { id: 'message-1', sequence: 1, scopeVersion: 1, role: 'assistant' as const, content: 'One completed workout is in this range.', createdAt: date, evidence: [] }
+    savedReview = makeSavedReview('2026-11-24', '2026-11-30', [message])
+    savedReviewList = [savedReview.conversation]
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
     try {
       await openApp()
       navigate('Training review')
-      const button = await screen.findByRole('button', { name: 'Write my training review' })
-      fireEvent.click(button)
-      await screen.findByText('You completed four sessions and added six work sets.')
-      expect(api).toHaveBeenCalledWith('/api/training-review/summary', { method: 'POST' })
+      await screen.findByRole('heading', { name: 'Training review chat' })
+      fireEvent.change(screen.getByRole('combobox', { name: 'Saved reviews' }), { target: { value: savedReview!.conversation.id } })
+      await screen.findByText('One completed workout is in this range.')
+      expect(screen.getAllByText('Nov 24, 2026 – Nov 30, 2026').length).toBeGreaterThan(0)
+      fireEvent.click(screen.getByRole('button', { name: 'Delete saved review' }))
+      await waitFor(() => expect(api.mock.calls.some(([path, options]) => path.endsWith('/review-1111') && options?.method === 'DELETE')).toBe(true))
     } finally {
-      trainingReview.aiSummaryAvailable = false
+      confirm.mockRestore()
     }
   })
 

@@ -28,6 +28,7 @@ export type IconName =
   | 'target'
   | 'trophy'
   | 'settings'
+  | 'clipboardCheck'
 
 const iconPaths: Record<IconName, ReactNode> = {
   overview: (
@@ -99,6 +100,12 @@ const iconPaths: Record<IconName, ReactNode> = {
     <>
       <circle cx="12" cy="12" r="3" />
       <path d="m19.4 15 .1.1 1.4 1.1-1.5 2.6-1.7-.7a8 8 0 0 1-1.7 1l-.3 1.8h-3l-.3-1.8a8 8 0 0 1-1.7-1l-1.7.7-1.5-2.6 1.4-1.1a7 7 0 0 1 0-2l-1.4-1.1 1.5-2.6 1.7.7a8 8 0 0 1 1.7-1L12 7.2h3l.3 1.8a8 8 0 0 1 1.7 1l1.7-.7 1.5 2.6-1.4 1.1a7 7 0 0 1 .6 2Z" transform="translate(-2 -2)" />
+    </>
+  ),
+  clipboardCheck: (
+    <>
+      <rect x="5" y="4" width="14" height="17" rx="2" />
+      <path d="M9 4.5h6v3H9zM8 13l2.5 2.5L16 10" />
     </>
   ),
 }

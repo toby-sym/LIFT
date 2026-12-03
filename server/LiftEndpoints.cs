@@ -344,6 +344,13 @@ public static class LiftEndpoints
             return Results.Ok(sessions.Select(ToResponse));
         });
 
+        api.MapGet("/sessions/{id:guid}/history", async (Guid id, LiftDbContext db, ClaimsPrincipal user) =>
+        {
+            var session = await SessionQuery(db).FirstOrDefaultAsync(x =>
+                x.Id == id && x.OwnerId == Owner(user) && x.CompletedAt != null);
+            return session is null ? Results.NotFound() : Results.Ok(ToResponse(session));
+        });
+
         api.MapPost("/sessions", async (StartSessionInput input, LiftDbContext db, ClaimsPrincipal user) =>
         {
             var ownerId = Owner(user);
@@ -698,6 +705,16 @@ public static class LiftEndpoints
             return Results.Ok(new { workouts = sessions.Count, weeklySets, bests, personalRecords, sessionTonnageRecordKg });
         });
 
+        api.MapGet("/review/snapshot", async (
+            DateOnly? startDate, DateOnly? endDate, string? timeZoneId,
+            ReviewChatService review, ClaimsPrincipal user, CancellationToken cancellationToken) =>
+        {
+            if (startDate is null || endDate is null || !ReviewSnapshotBuilder.IsValidRange(startDate.Value, endDate.Value))
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["range"] = ["Choose a date range of 1 to 31 days."] });
+            var snapshot = await review.GetSnapshotAsync(Owner(user), startDate.Value, endDate.Value, timeZoneId, cancellationToken);
+            return snapshot is null ? Results.NotFound() : Results.Ok(snapshot);
+        });
+
         api.MapGet("/training-review", async (LiftDbContext db, ClaimsPrincipal user, IConfiguration configuration) =>
         {
             var today = DateTime.UtcNow.Date;
@@ -706,31 +723,53 @@ public static class LiftEndpoints
                 .Where(x => x.OwnerId == Owner(user) && x.CompletedAt != null && !x.ExcludedFromStats &&
                     (x.WorkoutDay ?? x.CompletedAt) >= earliest)
                 .ToListAsync();
-            return Results.Ok(TrainingReviewAnalysis.Create(sessions, today, CloudflareTrainingReview.IsConfigured(configuration)));
+            return Results.Ok(TrainingReviewAnalysis.Create(sessions, today, aiSummaryAvailable: false));
         });
 
-        api.MapPost("/training-review/summary", async (
-            LiftDbContext db,
-            ClaimsPrincipal user,
-            IConfiguration configuration,
-            IHttpClientFactory httpClientFactory,
-            CancellationToken cancellationToken) =>
+        api.MapGet("/review/conversations", async (
+            ReviewChatService review, ClaimsPrincipal user, CancellationToken cancellationToken) =>
+            Results.Ok(await review.ListAsync(Owner(user), cancellationToken)));
+
+        api.MapPost("/review/conversations", async (
+            ReviewConversationInput input, ReviewChatService review, ClaimsPrincipal user, CancellationToken cancellationToken) =>
         {
-            if (!CloudflareTrainingReview.IsConfigured(configuration))
-                return Results.Json(new { message = "The optional AI summary is not configured." }, statusCode: StatusCodes.Status503ServiceUnavailable);
-
-            var today = DateTime.UtcNow.Date;
-            var earliest = TrainingReviewAnalysis.EarliestDate(today);
-            var sessions = await SessionQuery(db)
-                .Where(x => x.OwnerId == Owner(user) && x.CompletedAt != null && !x.ExcludedFromStats &&
-                    (x.WorkoutDay ?? x.CompletedAt) >= earliest)
-                .ToListAsync(cancellationToken);
-            var review = TrainingReviewAnalysis.Create(sessions, today, aiSummaryAvailable: true);
-            var summary = await CloudflareTrainingReview.SummarizeAsync(review, configuration, httpClientFactory, cancellationToken);
-            return summary is null
-                ? Results.Json(new { message = "The AI service is temporarily unavailable. Your computed review is still available." }, statusCode: StatusCodes.Status503ServiceUnavailable)
-                : Results.Ok(summary);
+            if (!ReviewSnapshotBuilder.IsValidRange(input.StartDate, input.EndDate))
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["range"] = ["Choose a date range of 1 to 31 days."] });
+            var conversation = await review.CreateAsync(Owner(user), input.StartDate, input.EndDate, input.TimeZoneId, cancellationToken);
+            return Results.Created($"/api/review/conversations/{conversation.Conversation.Id}", conversation);
         });
+
+        api.MapGet("/review/conversations/{conversationId:guid}", async (
+            Guid conversationId, ReviewChatService review, ClaimsPrincipal user, CancellationToken cancellationToken) =>
+        {
+            var conversation = await review.GetAsync(Owner(user), conversationId, cancellationToken);
+            return conversation is null ? Results.NotFound() : Results.Ok(conversation);
+        });
+
+        api.MapPut("/review/conversations/{conversationId:guid}/scope", async (
+            Guid conversationId, ReviewConversationInput input, ReviewChatService review,
+            ClaimsPrincipal user, CancellationToken cancellationToken) =>
+        {
+            if (!ReviewSnapshotBuilder.IsValidRange(input.StartDate, input.EndDate))
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["range"] = ["Choose a date range of 1 to 31 days."] });
+            var conversation = await review.UpdateScopeAsync(Owner(user), conversationId, input.StartDate,
+                input.EndDate, input.TimeZoneId, cancellationToken);
+            return conversation is null ? Results.NotFound() : Results.Ok(conversation);
+        });
+
+        api.MapPost("/review/conversations/{conversationId:guid}/messages", async (
+            Guid conversationId, ReviewChatQuestionInput input, ReviewChatService review,
+            ClaimsPrincipal user, CancellationToken cancellationToken) =>
+        {
+            if (string.IsNullOrWhiteSpace(input.Question) || input.Question.Trim().Length > 1000)
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["question"] = ["Enter a question of up to 1,000 characters."] });
+            var result = await review.SendAsync(Owner(user), conversationId, input.Question, cancellationToken);
+            return result is null ? Results.NotFound() : Results.Ok(result);
+        });
+
+        api.MapDelete("/review/conversations/{conversationId:guid}", async (
+            Guid conversationId, ReviewChatService review, ClaimsPrincipal user, CancellationToken cancellationToken) =>
+            await review.DeleteAsync(Owner(user), conversationId, cancellationToken) ? Results.NoContent() : Results.NotFound());
     }
 
     private static bool HasLoggedValues(WorkoutSet set) => set.Completed || set.WeightKg.HasValue || set.Reps.HasValue ||

@@ -16,6 +16,9 @@ public sealed class LiftDbContext(DbContextOptions<LiftDbContext> options) : Ide
     public DbSet<WorkoutExerciseOption> WorkoutExerciseOptions => Set<WorkoutExerciseOption>();
     public DbSet<WorkoutSet> WorkoutSets => Set<WorkoutSet>();
     public DbSet<WorkoutLoggingPreference> WorkoutLoggingPreferences => Set<WorkoutLoggingPreference>();
+    public DbSet<ReviewConversation> ReviewConversations => Set<ReviewConversation>();
+    public DbSet<ReviewChatMessage> ReviewChatMessages => Set<ReviewChatMessage>();
+    public DbSet<ReviewAiUsageBucket> ReviewAiUsageBuckets => Set<ReviewAiUsageBucket>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -108,6 +111,29 @@ public sealed class LiftDbContext(DbContextOptions<LiftDbContext> options) : Ide
         {
             entity.HasKey(x => x.OwnerId);
             entity.HasOne<IdentityUser>().WithMany().HasForeignKey(x => x.OwnerId).OnDelete(DeleteBehavior.Cascade);
+        });
+        modelBuilder.Entity<ReviewConversation>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Title).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.TimeZoneId).HasMaxLength(100).IsRequired();
+            entity.Property(x => x.ContextSummaryJson).HasMaxLength(2000).IsRequired();
+            entity.HasOne<IdentityUser>().WithMany().HasForeignKey(x => x.OwnerId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasMany(x => x.Messages).WithOne().HasForeignKey(x => x.ConversationId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(x => new { x.OwnerId, x.UpdatedAt });
+        });
+        modelBuilder.Entity<ReviewChatMessage>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Role).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.Content).HasMaxLength(2000).IsRequired();
+            entity.Property(x => x.EvidenceJson).HasMaxLength(4000).IsRequired();
+            entity.HasIndex(x => new { x.ConversationId, x.Sequence }).IsUnique();
+        });
+        modelBuilder.Entity<ReviewAiUsageBucket>(entity =>
+        {
+            entity.HasKey(x => new { x.BucketKey, x.UtcDate });
+            entity.Property(x => x.BucketKey).HasMaxLength(160).IsRequired();
         });
     }
 }
@@ -250,4 +276,39 @@ public sealed class WorkoutLoggingPreference
     public required string OwnerId { get; set; }
     public bool ShowRpe { get; set; } = true;
     public bool ShowRir { get; set; } = true;
+}
+
+public sealed class ReviewConversation
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public required string OwnerId { get; set; }
+    public required string Title { get; set; } = "New training review";
+    public DateOnly ScopeStart { get; set; }
+    public DateOnly ScopeEnd { get; set; }
+    public required string TimeZoneId { get; set; } = "UTC";
+    public int ScopeVersion { get; set; } = 1;
+    public int NextSequence { get; set; } = 1;
+    public string ContextSummaryJson { get; set; } = "{\"version\":1,\"statedGoals\":[],\"openQuestions\":[]}";
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+    public List<ReviewChatMessage> Messages { get; set; } = [];
+}
+
+public sealed class ReviewChatMessage
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid ConversationId { get; set; }
+    public int Sequence { get; set; }
+    public int ScopeVersion { get; set; }
+    public required string Role { get; set; }
+    public required string Content { get; set; }
+    public string EvidenceJson { get; set; } = "[]";
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+}
+
+public sealed class ReviewAiUsageBucket
+{
+    public required string BucketKey { get; set; }
+    public DateOnly UtcDate { get; set; }
+    public int Requests { get; set; }
 }
