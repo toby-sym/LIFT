@@ -2319,8 +2319,8 @@ html {
     z-index: 40;
     inset: auto 0 0;
     display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-    padding: 9px 14px calc(9px + env(safe-area-inset-bottom));
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    padding: 8px 6px calc(8px + env(safe-area-inset-bottom));
     border-top: 1px solid #4c5d3540;
     background: #172017f0;
     backdrop-filter: blur(24px);
@@ -2334,8 +2334,11 @@ html {
     gap: 6px;
     border-radius: 9px;
     color: #a8bd97;
-    font-size: 9px;
+    min-width: 0;
+    padding-inline: 1px;
+    font-size: clamp(7px, 2.1vw, 9px);
     font-weight: 600;
+    white-space: nowrap;
   }
   .mobile-nav-link.is-active {
     color: #c4f563;
@@ -2532,6 +2535,167 @@ html {
   .session-guide {
     display: none;
   }
+}
+
+.training-blocks-page {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+}
+.training-block-create,
+.training-block-card,
+.training-block-no-blocks {
+  min-width: 0;
+  padding: 20px;
+}
+.training-block-create .section-top { margin-bottom: 20px; }
+.training-block-create .section-top h2,
+.training-block-card h2,
+.training-block-no-blocks h2 {
+  margin-top: 3px;
+  color: #f1f2ea;
+  font-size: 20px;
+  font-weight: 750;
+  letter-spacing: -0.03em;
+}
+.training-block-form { display: grid; gap: 16px; }
+.training-block-form > label,
+.training-block-form-row label,
+.training-block-schedule-row label,
+.training-block-move-form label {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  color: #cbd2c4;
+  font-size: 12px;
+  font-weight: 700;
+}
+.training-block-form .field,
+.training-block-schedule-row .field,
+.training-block-move-form .field { min-height: 46px; }
+.training-block-form-row,
+.training-block-schedule-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: end;
+  gap: 10px;
+}
+.training-block-schedule-head,
+.training-block-card-head,
+.training-block-next,
+.training-block-session,
+.training-block-session-main,
+.training-block-confirm-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+.training-block-schedule-head { align-items: end; }
+.training-block-schedule-head p:not(.eyebrow),
+.training-block-note,
+.training-block-empty-routines p,
+.training-block-no-blocks p,
+.training-block-card-head > div > p:not(.eyebrow),
+.training-block-confirm > p:not(.eyebrow) {
+  margin-top: 4px;
+  color: #9ead9b;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.training-block-schedule-head .button-quiet,
+.training-block-form > .button-accent,
+.training-block-next .button-accent,
+.training-block-move-form .button-quiet,
+.training-block-confirm .button-accent,
+.training-block-confirm .button-quiet {
+  min-height: 44px;
+  flex-shrink: 0;
+}
+.training-block-schedule-list { display: grid; gap: 10px; }
+.training-block-schedule-row { grid-template-columns: minmax(0, 1fr) minmax(0, .82fr) 38px; }
+.training-block-remove { width: 38px; height: 38px; }
+.training-block-note { margin-top: -5px; }
+.training-block-error { color: #ffb4a4; font-size: 12px; line-height: 1.5; }
+.training-block-empty-routines,
+.training-block-no-blocks { color: #9ead9b; }
+.training-block-list { display: grid; align-content: start; gap: 16px; min-width: 0; }
+.training-block-card-head { align-items: flex-start; }
+.training-block-progress {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  border: 1px solid #3d4937;
+  border-radius: 12px;
+  padding: 8px 10px;
+  color: #aebba6;
+  font-size: 9px;
+  line-height: 1.35;
+}
+.training-block-progress strong { color: #c4f563; font-size: 21px; }
+.training-block-progress-track { height: 5px; margin-top: 16px; overflow: hidden; border-radius: 6px; background: #303831; }
+.training-block-progress-track span { display: block; height: 100%; border-radius: inherit; background: #c4f563; transition: width .2s ease; }
+.training-block-next { margin-top: 18px; padding: 14px; border: 1px solid #374333; border-radius: 12px; background: #20291f; }
+.training-block-next > div { display: grid; gap: 4px; min-width: 0; }
+.training-block-next strong { color: #eff2e8; font-size: 14px; }
+.training-block-next > div > span { color: #9eac97; font-size: 11px; }
+.training-block-complete { margin-top: 16px; color: #c4f563; font-size: 13px; font-weight: 700; }
+.training-block-details { margin-top: 18px; border-top: 1px solid #2e3830; }
+.training-block-details summary { padding: 14px 0 2px; color: #d7dfd0; cursor: pointer; font-size: 12px; font-weight: 700; }
+.training-block-week { display: grid; gap: 4px; margin-top: 16px; }
+.training-block-session { flex-wrap: wrap; padding: 10px 0; border-bottom: 1px solid #2a332d; }
+.training-block-session-main { justify-content: flex-start; flex: 1; }
+.training-block-session-main > span:last-child { display: grid; gap: 4px; min-width: 0; }
+.training-block-session-main strong { overflow-wrap: anywhere; color: #e4e9dd; font-size: 12px; }
+.training-block-session-main small,
+.training-block-session-state { color: #93a18b; font-size: 10px; }
+.training-block-session-status { display: grid; width: 28px; height: 28px; flex-shrink: 0; place-items: center; border-radius: 50%; background: #2d382c; color: #c4f563; font-size: 10px; font-weight: 800; }
+.training-block-session.is-complete .training-block-session-status { background: #c4f563; color: #18250b; }
+.training-block-session .text-link { min-height: 40px; padding: 0 8px; }
+.training-block-move-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 10px; width: 100%; padding: 10px 0 2px 40px; }
+.training-block-progress-copy { display: block; margin-top: 4px; color: #95a28e; font-size: 10px; }
+.dashboard-block-card { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px; }
+.dashboard-block-card .block-next-copy { min-width: 0; }
+.dashboard-block-card h2 { margin-top: 3px; color: #f0f2e8; font-size: 18px; font-weight: 750; }
+.dashboard-block-card p:not(.eyebrow) { margin-top: 5px; color: #a4b09c; font-size: 12px; }
+.dashboard-block-card p strong { color: #e7eddf; }
+.block-next-button { min-height: 44px; flex-shrink: 0; }
+.workout-sidebar .block-next-card { padding: 16px; }
+.workout-sidebar .block-next-card h2 { margin-top: 5px; font-size: 16px; }
+.workout-sidebar .block-next-card > p:not(.eyebrow) { margin-top: 5px; color: #a4b09c; font-size: 12px; }
+.workout-sidebar .block-next-button { margin-top: 12px; }
+.training-block-confirm-backdrop { position: fixed; z-index: 60; inset: 0; display: grid; place-items: center; overflow-y: auto; padding: 18px; background: #080c0be0; }
+.training-block-confirm { width: min(100%, 480px); max-height: min(90vh, 700px); overflow-y: auto; padding: 22px; }
+.training-block-confirm h2 { margin-top: 5px; color: #eff2e8; font-size: 21px; font-weight: 750; }
+.training-block-confirm ul { display: grid; gap: 2px; margin: 16px 0; }
+.training-block-confirm li { display: grid; gap: 3px; padding: 11px 0; border-bottom: 1px solid #313a31; }
+.training-block-confirm li strong { color: #e4e9dd; font-size: 12px; }
+.training-block-confirm li span { color: #a3b198; font-size: 11px; }
+.training-block-confirm-actions { justify-content: flex-end; flex-wrap: wrap; margin-top: 16px; }
+@media (min-width: 1000px) {
+  .training-blocks-page { grid-template-columns: minmax(320px, .85fr) minmax(0, 1.15fr); align-items: start; gap: 20px; }
+  .training-block-list { grid-column: 2; grid-row: 1; }
+  .training-block-create { grid-column: 1; grid-row: 1; position: sticky; top: 24px; }
+}
+@media (max-width: 999px) {
+  .training-blocks-page.has-training-blocks .training-block-list { order: -1; }
+}
+@media (max-width: 520px) {
+  .training-block-create, .training-block-card, .training-block-no-blocks { padding: 16px; }
+  .training-block-form-row { grid-template-columns: 1fr; }
+  .training-block-schedule-row { grid-template-columns: minmax(0, 1fr) minmax(0, .84fr) 36px; gap: 7px; }
+  .training-block-schedule-head { align-items: flex-start; flex-direction: column; }
+  .training-block-schedule-head .button-quiet { width: 100%; }
+  .training-block-next { align-items: flex-start; }
+  .training-block-next .button-accent { padding-inline: 12px; }
+  .dashboard-block-card { align-items: flex-start; flex-direction: column; }
+  .dashboard-block-card .block-next-button { width: 100%; }
+  .training-block-move-form { grid-template-columns: 1fr; padding-left: 0; }
+  .training-block-move-form .button-quiet { width: 100%; }
+  .training-block-confirm-actions { display: grid; grid-template-columns: 1fr; }
+  .training-block-confirm-actions button { width: 100%; }
 }
 @media (max-width: 440px) {
   .page-wrap {

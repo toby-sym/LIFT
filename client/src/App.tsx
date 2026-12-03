@@ -10,6 +10,7 @@ import {
   type Routine,
   type RoutineInput,
   type Stats,
+  type TrainingBlock,
   type WorkoutSession,
   type WorkoutLoggingSettings,
   type WorkoutPerformance,
@@ -28,6 +29,7 @@ import {
 } from './components/Studio'
 import { sessionDate } from './components/dates'
 import { ReviewChatPage } from './components/ReviewChat'
+import { TrainingBlocksPage } from './components/TrainingBlocks'
 type Account = { email: string; workoutLoggingSettings: WorkoutLoggingSettings }
 const defaultWorkoutLoggingSettings: WorkoutLoggingSettings = { showRpe: true, showRir: true }
 
@@ -71,6 +73,7 @@ function App() {
   const [startupError, setStartupError] = useState(false)
   const [page, setPage] = useState<Page>('today')
   const [routines, setRoutines] = useState<Routine[]>([])
+  const [trainingBlocks, setTrainingBlocks] = useState<TrainingBlock[]>([])
   const [active, setActive] = useState<WorkoutSession | null>(null)
   const [history, setHistory] = useState<WorkoutSession[]>([])
   const [focusedHistorySessionId, setFocusedHistorySessionId] = useState<string | null>(null)
@@ -109,6 +112,7 @@ function App() {
       nextStats,
       nextExercises,
       nextBodyweight,
+      nextTrainingBlocks,
     ] = await Promise.all([
       request<Routine[]>('/api/routines'),
       request<WorkoutSession | null>('/api/sessions/active'),
@@ -116,6 +120,7 @@ function App() {
       request<Stats>('/api/stats'),
       request<ExerciseDefinition[]>('/api/exercises'),
       request<BodyweightEntry[]>('/api/bodyweight'),
+      request<TrainingBlock[]>('/api/training-blocks'),
     ])
     setRoutines(nextRoutines)
     setActive(nextActive)
@@ -123,6 +128,7 @@ function App() {
     setStats(nextStats)
     setExerciseLibrary(nextExercises)
     setBodyweightEntries(nextBodyweight)
+    setTrainingBlocks(nextTrainingBlocks)
   }
 
   useEffect(() => {
@@ -163,6 +169,7 @@ function App() {
       setAccount(null)
       setActive(null)
       setRoutines([])
+      setTrainingBlocks([])
       setHistory([])
       setExerciseLibrary([])
       setBodyweightEntries([])
@@ -299,6 +306,17 @@ function App() {
       await request<WorkoutSession>('/api/sessions', {
         method: 'POST',
         body: json({ routineId: routine.id }),
+      })
+      await loadData()
+      setPage('today')
+    })
+  }
+
+  async function startPlannedSession(blockSessionId: string) {
+    await run(async () => {
+      await request<WorkoutSession>('/api/sessions', {
+        method: 'POST',
+        body: json({ blockSessionId }),
       })
       await loadData()
       setPage('today')
@@ -486,12 +504,14 @@ function App() {
           active={active}
           exerciseLibrary={exerciseLibrary}
           routines={routines}
+          trainingBlocks={trainingBlocks}
           stats={stats}
           history={history}
           settings={account?.workoutLoggingSettings ?? defaultWorkoutLoggingSettings}
           busy={busy}
           onNavigate={setPage}
           onStart={startWorkout}
+          onStartBlockSession={startPlannedSession}
           onNew={() => setEditing('new')}
           onSaveSet={saveSet}
           onSaveNotes={saveNotes}
@@ -515,6 +535,17 @@ function App() {
           onEdit={setEditing}
           onDelete={deleteRoutine}
           onNew={() => setEditing('new')}
+        />
+      )}
+      {page === 'blocks' && (
+        <TrainingBlocksPage
+          blocks={trainingBlocks}
+          routines={routines}
+          busy={busy}
+          activeWorkoutId={active?.id ?? null}
+          onStart={startPlannedSession}
+          onResume={() => setPage('today')}
+          onRefresh={loadData}
         />
       )}
       {page === 'exercises' && (
@@ -689,11 +720,13 @@ function TodayPage({
   active,
   exerciseLibrary,
   routines,
+  trainingBlocks,
   stats,
   history,
   settings,
   busy,
   onStart,
+  onStartBlockSession,
   onNew,
   onNavigate,
   onSaveSet,
@@ -707,11 +740,13 @@ function TodayPage({
   active: WorkoutSession | null
   exerciseLibrary: ExerciseDefinition[]
   routines: Routine[]
+  trainingBlocks: TrainingBlock[]
   stats: Stats
   history: WorkoutSession[]
   settings: WorkoutLoggingSettings
   busy: boolean
   onStart: (routine: Routine) => void
+  onStartBlockSession: (sessionId: string) => void
   onNew: () => void
   onNavigate: (page: Page) => void
   onSaveSet: (sessionId: string, setId: string, value: WorkoutSetInput) => void
@@ -734,11 +769,13 @@ function TodayPage({
   return (
     <Dashboard
       routines={routines}
+      trainingBlocks={trainingBlocks}
       stats={stats}
       history={history}
       active={active}
       busy={busy}
       onStart={onStart}
+      onStartBlockSession={onStartBlockSession}
       onNew={onNew}
       onNavigate={onNavigate}
       workout={

@@ -1,5 +1,5 @@
 import type { CSSProperties, ReactNode } from 'react'
-import type { Routine, Stats, WorkoutSession } from '../api'
+import type { Routine, Stats, TrainingBlock, WorkoutSession } from '../api'
 import { sessionDate } from './dates'
 import {
   ActivityCalendar,
@@ -12,23 +12,29 @@ export function Dashboard({
   routines,
   stats,
   history,
+  trainingBlocks,
   active,
   busy,
   workout,
   onStart,
   onNew,
   onNavigate,
+  onStartBlockSession,
 }: {
   routines: Routine[]
   stats: Stats
   history: WorkoutSession[]
+  trainingBlocks: TrainingBlock[]
   active: WorkoutSession | null
   busy: boolean
   workout: ReactNode
   onStart: (routine: Routine) => void
   onNew: () => void
-  onNavigate: (page: 'routines' | 'history' | 'progress') => void
+  onNavigate: (page: 'routines' | 'history' | 'progress' | 'blocks' | 'today') => void
+  onStartBlockSession: (sessionId: string) => void
 }) {
+  const featuredBlock = trainingBlocks.find(block => block.nextSessionId) ?? trainingBlocks[0]
+  const nextBlockSession = featuredBlock?.sessions.find(session => session.id === featuredBlock.nextSessionId)
   if (active)
     return (
       <div className="workout-layout">
@@ -47,6 +53,17 @@ export function Dashboard({
               <Icon name="check" size={16} /> Your completed sets are saved.
             </div>
           </div>
+          {featuredBlock && nextBlockSession && (
+            <section className="card block-next-card">
+              <p className="eyebrow">TRAINING BLOCK</p>
+              <h2>{featuredBlock.name}</h2>
+              <p>{nextBlockSession.routineName} · Week {nextBlockSession.weekNumber}</p>
+              <span className="block-progress-copy">{featuredBlock.completedSessions} of {featuredBlock.totalSessions} sessions complete</span>
+              <button className="button-quiet block-next-button" onClick={() => onNavigate('blocks')}>
+                View block <Icon name="arrow" size={16} />
+              </button>
+            </section>
+          )}
           <ActivityCalendar history={history} />
         </aside>
       </div>
@@ -103,6 +120,23 @@ export function Dashboard({
           tone="orange"
         />
       </div>
+      {featuredBlock && nextBlockSession && (
+        <section className="card block-next-card dashboard-block-card">
+          <div className="block-next-copy">
+            <p className="eyebrow">YOUR NEXT SESSION</p>
+            <h2>{featuredBlock.name}</h2>
+            <p><strong>{nextBlockSession.routineName}</strong> · Week {nextBlockSession.weekNumber} · {new Date(`${nextBlockSession.scheduledDate}T12:00:00`).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}</p>
+            <span className="block-progress-copy">{featuredBlock.completedSessions} of {featuredBlock.totalSessions} sessions complete</span>
+          </div>
+          <button
+            className="button-accent block-next-button"
+            disabled={!nextBlockSession.canStart || busy}
+            onClick={() => nextBlockSession.canStart && onStartBlockSession(nextBlockSession.id)}
+          >
+            <Icon name="play" size={16} /> Start planned session
+          </button>
+        </section>
+      )}
       <div className="dashboard-columns">
         <TrainingChart history={history} />
         <section className="card recent-card">

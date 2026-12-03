@@ -1179,6 +1179,140 @@ public sealed class WorkoutFlowTests
         Assert.Equal("giant set", session.GetProperty("exercises")[8].GetProperty("groupType").GetString());
     }
 
+    [Fact]
+    public async Task Training_blocks_repeat_routines_preserve_order_and_link_only_their_completed_workouts()
+    {
+        using var factory = new LiftFactory();
+        factory.Initialize();
+        using var alice = factory.CreateClient();
+        await RegisterAndSignIn(alice, "blocks-alice@example.com");
+
+        async Task<JsonElement> CreateRoutine(string name)
+        {
+            var response = await alice.PostAsJsonAsync("/api/routines", new
+            {
+                name,
+                exercises = new[] { new { name = $"{name} press", sets = 1, targetReps = 8 } }
+            });
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            return await response.Content.ReadFromJsonAsync<JsonElement>();
+        }
+
+        var upper = await CreateRoutine("Upper A");
+        var lower = await CreateRoutine("Lower B");
+        var upperId = upper.GetProperty("id").GetString()!;
+        var lowerId = lower.GetProperty("id").GetString()!;
+        var startDate = new DateOnly(2026, 11, 30);
+
+        var fourWeekCreate = await alice.PostAsJsonAsync("/api/training-blocks", new
+        {
+            name = "November strength",
+            weeks = 4,
+            startDate,
+            weeklySchedule = new[]
+            {
+                new { routineId = upperId, dayOffset = 0 },
+                new { routineId = lowerId, dayOffset = 3 }
+            }
+        });
+        Assert.Equal(HttpStatusCode.Created, fourWeekCreate.StatusCode);
+        var fourWeek = await fourWeekCreate.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(8, fourWeek.GetProperty("totalSessions").GetInt32());
+        Assert.Equal("2026-12-27", fourWeek.GetProperty("endDate").GetString());
+        var fourWeekSessions = fourWeek.GetProperty("sessions").EnumerateArray().ToList();
+        Assert.Equal("2026-11-30", fourWeekSessions[0].GetProperty("scheduledDate").GetString());
+        Assert.Equal("2026-12-03", fourWeekSessions[1].GetProperty("scheduledDate").GetString());
+        Assert.Equal(4, fourWeekSessions[6].GetProperty("weekNumber").GetInt32());
+
+        var sixWeekCreate = await alice.PostAsJsonAsync("/api/training-blocks", new
+        {
+            name = "Six week block",
+            weeks = 6,
+            startDate = new DateOnly(2027, 2, 1),
+            weeklySchedule = new[] { new { routineId = upperId, dayOffset = 0 }, new { routineId = lowerId, dayOffset = 3 } }
+        });
+        Assert.Equal(HttpStatusCode.Created, sixWeekCreate.StatusCode);
+        var sixWeek = await sixWeekCreate.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(12, sixWeek.GetProperty("totalSessions").GetInt32());
+        Assert.Equal("2027-03-14", sixWeek.GetProperty("endDate").GetString());
+
+        var occupiedCreate = await alice.PostAsJsonAsync("/api/training-blocks", new
+        {
+            name = "December dates",
+            weeks = 4,
+            startDate = new DateOnly(2026, 12, 8),
+            weeklySchedule = new[] { new { routineId = upperId, dayOffset = 0 } }
+        });
+        Assert.Equal(HttpStatusCode.Created, occupiedCreate.StatusCode);
+
+        var blockId = fourWeek.GetProperty("id").GetString()!;
+        var plannedSessions = fourWeekSessions.Select(item => item.Clone()).ToList();
+        using var bob = factory.CreateClient();
+        await RegisterAndSignIn(bob, "blocks-bob@example.com");
+        Assert.Equal(HttpStatusCode.NotFound, (await bob.GetAsync($"/api/training-blocks/{blockId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await bob.PostAsJsonAsync("/api/sessions", new { blockSessionId = plannedSessions[0].GetProperty("id").GetString() })).StatusCode);
+        Assert.Empty((await bob.GetFromJsonAsync<JsonElement[]>("/api/training-blocks"))!);
+
+        var firstId = plannedSessions[0].GetProperty("id").GetString()!;
+        var startWorkout = await alice.PostAsJsonAsync("/api/sessions", new { blockSessionId = firstId });
+        Assert.Equal(HttpStatusCode.Created, startWorkout.StatusCode);
+        var workout = await startWorkout.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(firstId, workout.GetProperty("trainingBlockSessionId").GetString());
+        var workoutId = workout.GetProperty("id").GetString()!;
+        var setId = workout.GetProperty("exercises")[0].GetProperty("sets")[0].GetProperty("id").GetString()!;
+        Assert.Equal(HttpStatusCode.OK, (await alice.PutAsJsonAsync($"/api/sessions/{workoutId}/sets/{setId}", new { weightKg = 40, reps = 8, completed = true })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await alice.PostAsync($"/api/sessions/{workoutId}/finish", null)).StatusCode);
+
+        var savedRoutine = await alice.GetFromJsonAsync<JsonElement[]>("/api/routines");
+        Assert.Equal(1, savedRoutine!.First(x => x.GetProperty("id").GetString() == upperId).GetProperty("exercises")[0].GetProperty("sets").GetInt32());
+        Assert.Equal(HttpStatusCode.Conflict, (await alice.PostAsJsonAsync("/api/sessions", new { blockSessionId = firstId })).StatusCode);
+        var blockAfterLinkedFinish = (await alice.GetFromJsonAsync<JsonElement[]>("/api/training-blocks"))!.First(x => x.GetProperty("id").GetString() == blockId);
+        Assert.Equal(1, blockAfterLinkedFinish.GetProperty("completedSessions").GetInt32());
+
+        var standalone = await alice.PostAsJsonAsync("/api/sessions", new { routineId = upperId });
+        Assert.Equal(HttpStatusCode.Created, standalone.StatusCode);
+        var standaloneWorkout = await standalone.Content.ReadFromJsonAsync<JsonElement>();
+        var standaloneId = standaloneWorkout.GetProperty("id").GetString()!;
+        var standaloneSetId = standaloneWorkout.GetProperty("exercises")[0].GetProperty("sets")[0].GetProperty("id").GetString()!;
+        Assert.Equal(JsonValueKind.Null, standaloneWorkout.GetProperty("trainingBlockSessionId").ValueKind);
+        Assert.Equal(HttpStatusCode.OK, (await alice.PutAsJsonAsync($"/api/sessions/{standaloneId}/sets/{standaloneSetId}", new { weightKg = 42, reps = 8, completed = true })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await alice.PostAsync($"/api/sessions/{standaloneId}/finish", null)).StatusCode);
+        blockAfterLinkedFinish = (await alice.GetFromJsonAsync<JsonElement[]>("/api/training-blocks"))!.First(x => x.GetProperty("id").GetString() == blockId);
+        Assert.Equal(1, blockAfterLinkedFinish.GetProperty("completedSessions").GetInt32());
+
+        var moveId = plannedSessions[1].GetProperty("id").GetString()!;
+        var laterId = plannedSessions[2].GetProperty("id").GetString()!;
+        Assert.Equal(HttpStatusCode.Conflict, (await alice.PostAsJsonAsync($"/api/sessions", new { blockSessionId = laterId })).StatusCode);
+        var previewResponse = await alice.PostAsJsonAsync($"/api/training-blocks/{blockId}/sessions/{moveId}/reschedule", new { newDate = new DateOnly(2026, 12, 7) });
+        Assert.Equal(HttpStatusCode.OK, previewResponse.StatusCode);
+        var preview = await previewResponse.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(preview.GetProperty("confirmationRequired").GetBoolean());
+        var changes = preview.GetProperty("changes");
+        Assert.Equal(2, changes.GetArrayLength());
+        Assert.Equal("2026-12-07", changes[0].GetProperty("toDate").GetString());
+        Assert.Equal("2026-12-09", changes[1].GetProperty("toDate").GetString());
+        Assert.Equal("2026-12-03", preview.GetProperty("block").GetProperty("sessions")[1].GetProperty("scheduledDate").GetString());
+
+        var version = preview.GetProperty("block").GetProperty("scheduleVersion").GetInt32();
+        var confirmResponse = await alice.PostAsJsonAsync($"/api/training-blocks/{blockId}/sessions/{moveId}/reschedule", new
+        {
+            newDate = new DateOnly(2026, 12, 7),
+            confirmChanges = true,
+            expectedScheduleVersion = version
+        });
+        Assert.Equal(HttpStatusCode.OK, confirmResponse.StatusCode);
+        var movedBlock = await confirmResponse.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(movedBlock.GetProperty("applied").GetBoolean());
+        Assert.Equal("2026-12-07", movedBlock.GetProperty("block").GetProperty("sessions")[1].GetProperty("scheduledDate").GetString());
+        Assert.Equal("2026-12-09", movedBlock.GetProperty("block").GetProperty("sessions")[2].GetProperty("scheduledDate").GetString());
+        Assert.Equal(8, movedBlock.GetProperty("block").GetProperty("sessions").GetArrayLength());
+
+        var occupiedMove = await alice.PostAsJsonAsync($"/api/training-blocks/{blockId}/sessions/{moveId}/reschedule", new { newDate = new DateOnly(2026, 12, 8) });
+        Assert.Equal(HttpStatusCode.Conflict, occupiedMove.StatusCode);
+        var afterOccupiedMove = await alice.GetFromJsonAsync<JsonElement>($"/api/training-blocks/{blockId}");
+        Assert.Equal("2026-12-07", afterOccupiedMove.GetProperty("sessions")[1].GetProperty("scheduledDate").GetString());
+    }
+
     private static async Task RegisterAndSignIn(HttpClient client, string email)
     {
         var password = "StrongPass1!";

@@ -235,6 +235,118 @@ public static class LiftEndpoints
             return Results.NoContent();
         });
 
+        api.MapGet("/training-blocks", async (LiftDbContext db, ClaimsPrincipal user) =>
+        {
+            var blocks = await db.TrainingBlocks.AsNoTracking()
+                .Where(x => x.OwnerId == Owner(user))
+                .Include(x => x.Sessions).ThenInclude(x => x.WorkoutSession)
+                .OrderByDescending(x => x.CreatedAt)
+                .ToListAsync();
+            return Results.Ok(blocks.Select(TrainingBlockScheduling.ToResponse));
+        });
+
+        api.MapGet("/training-blocks/{id:guid}", async (Guid id, LiftDbContext db, ClaimsPrincipal user) =>
+        {
+            var block = await db.TrainingBlocks.AsNoTracking()
+                .Include(x => x.Sessions).ThenInclude(x => x.WorkoutSession)
+                .FirstOrDefaultAsync(x => x.Id == id && x.OwnerId == Owner(user));
+            return block is null ? Results.NotFound() : Results.Ok(TrainingBlockScheduling.ToResponse(block));
+        });
+
+        api.MapPost("/training-blocks", async (
+            CreateTrainingBlockInput input, LiftDbContext db, ClaimsPrincipal user) =>
+        {
+            var errors = new Dictionary<string, string[]>();
+            if (string.IsNullOrWhiteSpace(input.Name) || input.Name.Trim().Length > 100)
+                errors["name"] = ["Enter a block name of up to 100 characters."];
+            if (input.Weeks is not (4 or 6))
+                errors["weeks"] = ["Choose a four- or six-week block."];
+            if (input.WeeklySchedule is null || input.WeeklySchedule.Count is < 1 or > 7)
+                errors["weeklySchedule"] = ["Add 1 to 7 sessions to the weekly schedule."];
+            else
+            {
+                if (input.WeeklySchedule.Any(x => x.DayOffset is < 0 or > 6))
+                    errors["weeklySchedule"] = ["Choose a day from the start date through the next six days."];
+                else if (input.WeeklySchedule.Select(x => x.DayOffset).Distinct().Count() != input.WeeklySchedule.Count)
+                    errors["weeklySchedule"] = ["Schedule one session per day. Choose a different day for each routine."];
+            }
+            if (input.Weeks is 4 or 6 && input.StartDate > DateOnly.MaxValue.AddDays(-(input.Weeks * 7 - 1)))
+                errors["startDate"] = ["Choose a start date with enough calendar days for the block."];
+            if (errors.Count > 0) return Results.ValidationProblem(errors);
+
+            var ownerId = Owner(user);
+            var weeklySchedule = input.WeeklySchedule!;
+            var routineIds = weeklySchedule.Select(x => x.RoutineId).Distinct().ToList();
+            var routines = await db.Routines.AsNoTracking()
+                .Where(x => x.OwnerId == ownerId && routineIds.Contains(x.Id))
+                .ToDictionaryAsync(x => x.Id);
+            if (routines.Count != routineIds.Count)
+                return Results.ValidationProblem(new Dictionary<string, string[]>
+                {
+                    ["weeklySchedule"] = ["Choose routines saved to your account."]
+                });
+
+            var block = new TrainingBlock
+            {
+                OwnerId = ownerId,
+                Name = input.Name.Trim(),
+                Weeks = input.Weeks,
+                StartDate = input.StartDate
+            };
+            block.Sessions = TrainingBlockScheduling.CreateSessions(block, weeklySchedule, routines);
+            db.TrainingBlocks.Add(block);
+            await db.SaveChangesAsync();
+            return Results.Created($"/api/training-blocks/{block.Id}", TrainingBlockScheduling.ToResponse(block));
+        });
+
+        api.MapPost("/training-blocks/{id:guid}/sessions/{sessionId:guid}/reschedule", async (
+            Guid id, Guid sessionId, RescheduleTrainingBlockSessionInput input,
+            LiftDbContext db, ClaimsPrincipal user) =>
+        {
+            var block = await db.TrainingBlocks
+                .Include(x => x.Sessions).ThenInclude(x => x.WorkoutSession)
+                .FirstOrDefaultAsync(x => x.Id == id && x.OwnerId == Owner(user));
+            if (block is null) return Results.NotFound();
+            var session = block.Sessions.FirstOrDefault(x => x.Id == sessionId);
+            if (session is null) return Results.NotFound();
+            if (input.ExpectedScheduleVersion.HasValue && input.ExpectedScheduleVersion.Value != block.ScheduleVersion)
+                return Results.Conflict(new { message = "The block schedule changed. Review the current dates and try again." });
+
+            var occupiedDates = await db.TrainingBlockSessions.AsNoTracking()
+                .Where(x => x.OwnerId == block.OwnerId && x.TrainingBlockId != block.Id)
+                .Select(x => x.ScheduledDate)
+                .ToHashSetAsync();
+            var plan = TrainingBlockScheduling.PlanReschedule(block, session, input.NewDate, occupiedDates);
+            if (plan.Error is not null) return Results.Conflict(new { message = plan.Error });
+            if (plan.Changes.Count == 0)
+                return Results.Ok(new TrainingBlockRescheduleResponse(
+                    TrainingBlockScheduling.ToResponse(block), true, false, null, []));
+            if (plan.Changes.Count > 1 && !input.ConfirmChanges)
+                return Results.Ok(new TrainingBlockRescheduleResponse(
+                    TrainingBlockScheduling.ToResponse(block), false, true,
+                    "Moving this session also moves the following pending dates. Review the changes before saving.",
+                    plan.Changes));
+            if (input.ConfirmChanges && input.ExpectedScheduleVersion is null)
+                return Results.ValidationProblem(new Dictionary<string, string[]>
+                {
+                    ["expectedScheduleVersion"] = ["Reload the block before confirming these date changes."]
+                });
+
+            foreach (var change in plan.Changes)
+                block.Sessions.First(x => x.Id == change.SessionId).ScheduledDate = change.ToDate;
+            block.ScheduleVersion++;
+            try
+            {
+                await db.SaveChangesAsync();
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return Results.Conflict(new { message = "The block schedule changed. Reload it and review the dates again." });
+            }
+            return Results.Ok(new TrainingBlockRescheduleResponse(
+                TrainingBlockScheduling.ToResponse(block), true, false, null, plan.Changes));
+        });
+
         api.MapGet("/sessions/active", async (LiftDbContext db, ClaimsPrincipal user) =>
         {
             var session = await SessionQuery(db)
@@ -357,18 +469,49 @@ public static class LiftEndpoints
             if (await db.WorkoutSessions.AnyAsync(x => x.OwnerId == ownerId && x.CompletedAt == null))
                 return Results.Conflict(new { message = "Finish or discard your current workout first." });
 
+            TrainingBlockSession? blockSession = null;
+            TrainingBlock? selectedBlock = null;
+            if (input.BlockSessionId.HasValue)
+            {
+                var block = await db.TrainingBlocks
+                    .Include(x => x.Sessions).ThenInclude(x => x.WorkoutSession)
+                    .FirstOrDefaultAsync(x => x.OwnerId == ownerId && x.Sessions.Any(s => s.Id == input.BlockSessionId.Value));
+                if (block is null) return Results.NotFound();
+                blockSession = block.Sessions.First(x => x.Id == input.BlockSessionId.Value);
+                if (blockSession.WorkoutSession is not null)
+                    return Results.Conflict(new { message = "This planned session already has a linked workout." });
+                var earlier = block.Sessions.OrderBy(x => x.ProgramOrder)
+                    .TakeWhile(x => x.Id != blockSession.Id)
+                    .FirstOrDefault(x => x.WorkoutSession?.CompletedAt is null);
+                if (earlier is not null)
+                    return Results.Conflict(new { message = $"Complete {earlier.RoutineName} first to keep this block in order." });
+                if (input.RoutineId.HasValue && input.RoutineId != blockSession.RoutineId)
+                    return Results.Conflict(new { message = "This routine does not match the selected block session." });
+                selectedBlock = block;
+            }
+            else if (!input.RoutineId.HasValue)
+            {
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["routineId"] = ["Choose a routine to start a standalone workout."] });
+            }
+
+            var routineId = blockSession?.RoutineId ?? input.RoutineId;
             var routine = await db.Routines.AsNoTracking().Include(x => x.Exercises)
                     .ThenInclude(x => x.ExerciseDefinition)
                 .Include(x => x.Exercises)
                     .ThenInclude(x => x.Options)
                         .ThenInclude(x => x.ExerciseDefinition)
-                .FirstOrDefaultAsync(x => x.Id == input.RoutineId && x.OwnerId == ownerId);
-            if (routine is null) return Results.NotFound();
+                .FirstOrDefaultAsync(x => x.Id == routineId && x.OwnerId == ownerId);
+            if (routine is null)
+                return blockSession is null
+                    ? Results.NotFound()
+                    : Results.Conflict(new { message = "The routine saved in this block is no longer available. Edit or replace the routine before starting this session." });
+            if (selectedBlock is not null) selectedBlock.ScheduleVersion++;
 
             var session = new WorkoutSession
             {
                 OwnerId = ownerId,
                 RoutineId = routine.Id,
+                TrainingBlockSessionId = blockSession?.Id,
                 Name = routine.Name,
                 Exercises = routine.Exercises.OrderBy(x => x.Order).Select((exercise, order) => new WorkoutExercise
                 {
@@ -413,7 +556,18 @@ public static class LiftEndpoints
                 }).ToList()
             };
             db.WorkoutSessions.Add(session);
-            await db.SaveChangesAsync();
+            try
+            {
+                await db.SaveChangesAsync();
+            }
+            catch (DbUpdateConcurrencyException) when (blockSession is not null)
+            {
+                return Results.Conflict(new { message = "The block schedule changed. Reload it before starting this session." });
+            }
+            catch (DbUpdateException) when (blockSession is not null)
+            {
+                return Results.Conflict(new { message = "This planned session was started elsewhere. Reload the block before continuing." });
+            }
             return Results.Created($"/api/sessions/{session.Id}", ToResponse(session));
         });
 
@@ -1118,6 +1272,7 @@ public static class LiftEndpoints
     {
         session.Id,
         session.RoutineId,
+        session.TrainingBlockSessionId,
         session.Name,
         session.StartedAt,
         session.CompletedAt,
@@ -1183,7 +1338,7 @@ public sealed record ExerciseOptionInput(string Name, Guid? ExerciseId = null);
 public sealed record ExerciseLibraryInput(string Name, string Kind, decimal? OneRepMaxKg = null);
 public sealed record BodyweightInput(decimal WeightKg, DateOnly MeasuredOn);
 public sealed record RoutineInput(string Name, List<ExerciseInput> Exercises);
-public sealed record StartSessionInput(Guid RoutineId);
+public sealed record StartSessionInput(Guid? RoutineId, Guid? BlockSessionId = null);
 public sealed record MovementInput(Guid? SlotId, Guid? ExerciseId, int Sets = 1, bool ConfirmCorrection = false, bool Skip = true);
 public sealed record ExerciseChoiceInput(Guid ExerciseId, bool ClearLoggedSets = false);
 public sealed record SetInput(decimal? WeightKg, int? Reps, bool Completed, decimal? Rpe = null, decimal? Rir = null, string? ActualTempo = null, int? DurationSeconds = null, int? HeartRateBpm = null, decimal? ResistanceLevel = null, decimal? Rpm = null);

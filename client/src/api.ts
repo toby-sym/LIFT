@@ -99,6 +99,7 @@ export type WorkoutSetInput = {
 export type WorkoutSession = {
   id: string
   routineId: string | null
+  trainingBlockSessionId?: string | null
   name: string
   startedAt: string
   completedAt: string | null
@@ -130,6 +131,50 @@ export type WorkoutSession = {
     options: { id: string; exerciseId: string | null; name: string; kind: ExerciseKind; oneRepMaxKg: number | null }[]
     sets: WorkoutSet[]
   }[]
+}
+
+export type TrainingBlockSession = {
+  id: string
+  routineId: string | null
+  routineName: string
+  weekNumber: number
+  programOrder: number
+  plannedDate: string
+  scheduledDate: string
+  workoutSessionId: string | null
+  completed: boolean
+  inProgress: boolean
+  isNext: boolean
+  canStart: boolean
+}
+
+export type TrainingBlock = {
+  id: string
+  name: string
+  weeks: number
+  startDate: string
+  endDate: string
+  scheduleVersion: number
+  completedSessions: number
+  totalSessions: number
+  nextSessionId: string | null
+  sessions: TrainingBlockSession[]
+}
+
+export type TrainingBlockRescheduleChange = {
+  sessionId: string
+  routineName: string
+  fromDate: string
+  toDate: string
+  isRequestedSession: boolean
+}
+
+export type TrainingBlockRescheduleResponse = {
+  block: TrainingBlock
+  applied: boolean
+  confirmationRequired: boolean
+  message: string | null
+  changes: TrainingBlockRescheduleChange[]
 }
 
 export type Stats = {

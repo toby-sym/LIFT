@@ -316,6 +316,91 @@ namespace Lift.Api.Migrations
                     b.ToTable("RoutineExerciseOptions");
                 });
 
+            modelBuilder.Entity("Lift.Api.TrainingBlock", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("OwnerId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("ScheduleVersion")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer");
+
+                    b.Property<DateOnly>("StartDate")
+                        .HasColumnType("date");
+
+                    b.Property<int>("Weeks")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OwnerId", "CreatedAt");
+
+                    b.ToTable("TrainingBlocks");
+                });
+
+            modelBuilder.Entity("Lift.Api.TrainingBlockSession", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("DayOffset")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("OwnerId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateOnly>("PlannedDate")
+                        .HasColumnType("date");
+
+                    b.Property<int>("ProgramOrder")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid?>("RoutineId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("RoutineName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateOnly>("ScheduledDate")
+                        .HasColumnType("date");
+
+                    b.Property<Guid>("TrainingBlockId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("WeekNumber")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OwnerId");
+
+                    b.HasIndex("RoutineId");
+
+                    b.HasIndex("TrainingBlockId", "ProgramOrder")
+                        .IsUnique();
+
+                    b.HasIndex("TrainingBlockId", "ScheduledDate");
+
+                    b.ToTable("TrainingBlockSessions");
+                });
+
             modelBuilder.Entity("Lift.Api.WorkoutExercise", b =>
                 {
                     b.Property<Guid>("Id")
@@ -487,10 +572,16 @@ namespace Lift.Api.Migrations
                     b.Property<DateTime>("StartedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("TrainingBlockSessionId")
+                        .HasColumnType("uuid");
+
                     b.Property<DateTime?>("WorkoutDay")
                         .HasColumnType("timestamp with time zone");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("TrainingBlockSessionId")
+                        .IsUnique();
 
                     b.HasIndex("OwnerId", "StartedAt");
 
@@ -835,6 +926,39 @@ namespace Lift.Api.Migrations
                     b.Navigation("ExerciseDefinition");
                 });
 
+            modelBuilder.Entity("Lift.Api.TrainingBlock", b =>
+                {
+                    b.HasOne("Microsoft.AspNetCore.Identity.IdentityUser", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Lift.Api.TrainingBlockSession", b =>
+                {
+                    b.HasOne("Microsoft.AspNetCore.Identity.IdentityUser", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Lift.Api.Routine", "Routine")
+                        .WithMany()
+                        .HasForeignKey("RoutineId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("Lift.Api.TrainingBlock", "Block")
+                        .WithMany("Sessions")
+                        .HasForeignKey("TrainingBlockId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Block");
+
+                    b.Navigation("Routine");
+                });
+
             modelBuilder.Entity("Lift.Api.WorkoutExercise", b =>
                 {
                     b.HasOne("Lift.Api.ExerciseDefinition", "ExerciseDefinition")
@@ -888,6 +1012,13 @@ namespace Lift.Api.Migrations
                         .HasForeignKey("OwnerId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.HasOne("Lift.Api.TrainingBlockSession", "TrainingBlockSession")
+                        .WithOne("WorkoutSession")
+                        .HasForeignKey("Lift.Api.WorkoutSession", "TrainingBlockSessionId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("TrainingBlockSession");
                 });
 
             modelBuilder.Entity("Lift.Api.WorkoutSet", b =>
@@ -963,6 +1094,16 @@ namespace Lift.Api.Migrations
             modelBuilder.Entity("Lift.Api.RoutineExercise", b =>
                 {
                     b.Navigation("Options");
+                });
+
+            modelBuilder.Entity("Lift.Api.TrainingBlock", b =>
+                {
+                    b.Navigation("Sessions");
+                });
+
+            modelBuilder.Entity("Lift.Api.TrainingBlockSession", b =>
+                {
+                    b.Navigation("WorkoutSession");
                 });
 
             modelBuilder.Entity("Lift.Api.WorkoutExercise", b =>

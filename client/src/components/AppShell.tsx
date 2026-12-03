@@ -3,10 +3,11 @@ import { Brand, Icon, type IconName } from './Studio'
 import { useLocalDay } from './dates'
 import { appVersion } from '../version'
 
-export type Page = 'today' | 'routines' | 'exercises' | 'review' | 'progress' | 'history' | 'settings'
+export type Page = 'today' | 'routines' | 'blocks' | 'exercises' | 'review' | 'progress' | 'history' | 'settings'
 const navigation: { id: Page; label: string; icon: IconName }[] = [
   { id: 'today', label: 'Overview', icon: 'overview' },
   { id: 'routines', label: 'Routines', icon: 'routine' },
+  { id: 'blocks', label: 'Blocks', icon: 'blocks' },
   { id: 'exercises', label: 'Exercise library', icon: 'exercise' },
   { id: 'review', label: 'Training review', icon: 'clipboardCheck' },
   { id: 'progress', label: 'Progress', icon: 'progress' },
@@ -25,6 +26,11 @@ const titles: Record<
     label: 'TRAINING',
     title: 'Routines',
     description: 'Create and manage your training routines.',
+  },
+  blocks: {
+    label: 'TRAINING',
+    title: 'Training blocks',
+    description: 'Arrange your routines into a focused four- or six-week plan.',
   },
   exercises: {
     label: 'TRAINING',
@@ -218,6 +224,8 @@ export function AppShell({
                 ? 'Exercises'
                 : item.id === 'review'
                   ? 'Review'
+                  : item.id === 'blocks'
+                    ? 'Blocks'
                   : item.label}
             </span>
           </button>
