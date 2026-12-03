@@ -1,5 +1,28 @@
 export type ExerciseKind = 'strength' | 'bodyweight' | 'cardio'
 
+export type WorkoutLoggingSettings = {
+  showRpe: boolean
+  showRir: boolean
+}
+
+export type WorkoutPerformanceSet = {
+  reps: number | null
+  weightKg: number | null
+  durationSeconds: number | null
+}
+
+export type WorkoutPerformance = {
+  sessionId: string
+  exercises: {
+    workoutExerciseId: string
+    exerciseId: string | null
+    name: string
+    kind: ExerciseKind
+    sessions: { date: string; sets: WorkoutPerformanceSet[] }[]
+    bestByReps: { reps: number; weightKg: number }[]
+  }[]
+}
+
 export type ExerciseDefinition = {
   id: string
   name: string
