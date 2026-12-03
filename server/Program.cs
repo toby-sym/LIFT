@@ -9,6 +9,10 @@ var connectionString = builder.Configuration.GetConnectionString("Lift")
 
 builder.Services.AddDbContext<LiftDbContext>(options => options.UseNpgsql(connectionString));
 builder.Services.AddHttpClient("cloudflare-ai", client => client.Timeout = TimeSpan.FromSeconds(30));
+builder.Services.AddScoped<ReviewSnapshotBuilder>();
+builder.Services.AddScoped<ReviewChatService>();
+builder.Services.AddSingleton<ReviewAiQuota>();
+builder.Services.AddScoped<IReviewChatModel, CloudflareReviewChatModel>();
 builder.Services.AddAuthorization();
 builder.Services.AddIdentityApiEndpoints<IdentityUser>(options =>
     {
