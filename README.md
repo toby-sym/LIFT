@@ -66,7 +66,11 @@ Open <http://localhost:5173>. Vite forwards account and API requests to the C# s
 - Record body mass over time and see its trend.
 - Compare two sessions of the same routine by overall totals and aligned routine slots. Different choices within a slot remain distinct in the comparison.
 
-The on-demand **Write my training review** summary uses Cloudflare Workers AI. LIFT calculates the metrics first and sends only review aggregates, exercise labels, dates and evidence signals; workout notes, account details and set-by-set logs stay in LIFT. Configure `CLOUDFLARE_ACCOUNT_ID` and the server-side secret `CLOUDFLARE_API_TOKEN` to enable it. `CLOUDFLARE_AI_MODEL` is optional and defaults to `@cf/meta/llama-3.1-8b-instruct`. The numerical review works when AI is unconfigured or unavailable.
+Training Review opens on a factual snapshot for the last seven local calendar days. It distinguishes logged replacements and explicit skips in routine-based sessions, and compares those totals with the preceding date range. You can change the range, ask a focused question, and reopen or delete saved conversations. Opening the tab or viewing the factual snapshot does not call an AI model.
+
+When a question is sent, LIFT selects a small, account-owned set of computed totals and relevant exercise/date facts. Workout notes and LIFT account identifiers are not included in the model context. The Cloudflare credential is used by the server and never sent to the browser. Full visible conversations are stored per account; only a short, versioned summary of stated goals and unanswered questions plus a bounded recent-turn tail is reused for follow-up context. The assistant is read-only and evidence links are created and checked by LIFT.
+
+The on-demand chat uses Cloudflare Workers AI with `@cf/meta/llama-3.3-70b-instruct-fp8-fast`. Configure `CLOUDFLARE_ACCOUNT_ID` and the server-side secret `CLOUDFLARE_API_TOKEN` to enable it. `CLOUDFLARE_AI_MODEL` is optional; unsupported or retired model IDs fall back to the supported v1 model. LIFT applies daily per-account and overall request caps. If AI is unconfigured, unavailable, or over quota, saved chats and the computed snapshot remain available.
 
 ### Accounts and data
 
@@ -83,7 +87,7 @@ dotnet tool run dotnet-ef database update --project server --startup-project ser
 
 `Dockerfile` builds the React app and hosts it from the ASP.NET Core app on port 8080. Put that container behind HTTPS and provide the PostgreSQL connection string through your deployment platform. The repository does not include a hosted environment or database credentials.
 
-For the optional AI summary, set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and, if needed, `CLOUDFLARE_AI_MODEL` in the server's deployment environment. Keep the token on the server; it is never sent to the browser. The summary button is unavailable until the account ID and token are configured.
+For the optional Review chat, set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and, if needed, `CLOUDFLARE_AI_MODEL` in the server's deployment environment. Keep the token on the server; it is never sent to the browser. The factual review remains available if the account ID or token is not configured.
 
 ### Release version shown in the app
 

@@ -8,7 +8,7 @@ const navigation: { id: Page; label: string; icon: IconName }[] = [
   { id: 'today', label: 'Overview', icon: 'overview' },
   { id: 'routines', label: 'Routines', icon: 'routine' },
   { id: 'exercises', label: 'Exercise library', icon: 'exercise' },
-  { id: 'review', label: 'Training review', icon: 'progress' },
+  { id: 'review', label: 'Training review', icon: 'clipboardCheck' },
   { id: 'progress', label: 'Progress', icon: 'progress' },
   { id: 'history', label: 'History', icon: 'history' },
 ]

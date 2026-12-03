@@ -160,22 +160,9 @@ export type ExerciseProgress = {
   }[]
 }
 
-export type TrainingReview = {
-  generatedAt: string
-  current: TrainingPeriod
-  previous: TrainingPeriod
-  weeks: TrainingWeek[]
-  exerciseTrends: ExerciseTrend[]
-  signals: TrainingSignal[]
-  movementMix: { kind: ExerciseKind | string; sets: number; sharePercent: number }[]
-  aiSummaryAvailable: boolean
-}
-
-export type TrainingPeriod = {
-  from: string
-  to: string
+export type ReviewRangeMetrics = {
   workouts: number
-  sets: number
+  completedSets: number
   tonnageKg: number | null
   tonnageComplete: boolean
   durationSeconds: number
@@ -183,48 +170,66 @@ export type TrainingPeriod = {
   averageRpe: number | null
 }
 
-export type TrainingWeek = {
-  from: string
-  to: string
-  workouts: number
-  sets: number
+export type ReviewWorkoutCard = {
+  sessionId: string
+  date: string
+  name: string
+  completedSets: number
+  totalReps: number
   tonnageKg: number | null
   tonnageComplete: boolean
-  durationSeconds: number
+  routineBased: boolean
 }
 
-export type ExerciseTrend = {
-  variationKey: string
-  exerciseId: string | null
-  name: string
-  kind: ExerciseKind | string
-  observations: ExerciseObservation[]
-}
-
-export type ExerciseObservation = {
+export type ReviewPlanComparison = {
+  sessionId: string
   date: string
-  bestLoadKg: number | null
-  bestSetReps: number | null
-  totalReps: number
-  totalDurationSeconds: number
-  estimatedOneRmKg: number | null
-  averageRpe: number | null
-  volumeKg: number | null
-  volumeComplete: boolean
-  sets: number
+  routineName: string
+  loggedAsPlanned: number
+  replacements: number
+  explicitSkips: number
+  noCompletedSetRecorded: number
+  movements: { planned: string; logged: string | null; plannedSets: number; targetReps: number | null; status: string }[]
 }
 
-export type TrainingSignal = {
+export type ReviewSnapshot = {
+  startDate: string
+  endDate: string
+  current: ReviewRangeMetrics
+  previous: ReviewRangeMetrics
+  workouts: ReviewWorkoutCard[]
+  planComparisons: ReviewPlanComparison[]
+}
+
+export type ReviewConversationSummary = {
   id: string
-  type: string
-  exerciseId: string | null
-  exerciseName: string
   title: string
-  detail: string
-  evidence: string[]
+  startDate: string
+  endDate: string
+  timeZoneId: string
+  updatedAt: string
 }
 
-export type TrainingReviewSummary = { summary: string }
+export type ReviewEvidenceReference = { evidenceId: string; sessionId: string | null; label: string }
+export type ReviewChatMessage = {
+  id: string
+  sequence: number
+  scopeVersion: number
+  role: 'user' | 'assistant' | 'event'
+  content: string
+  createdAt: string
+  evidence: ReviewEvidenceReference[]
+}
+export type ReviewConversationData = {
+  conversation: ReviewConversationSummary
+  snapshot: ReviewSnapshot
+  messages: ReviewChatMessage[]
+}
+export type ReviewChatSendResult = {
+  conversation: ReviewConversationData
+  errorCode: string | null
+  errorMessage: string | null
+}
 
 export type RoutineInput = {
   name: string
