@@ -1,6 +1,11 @@
+using System.Data;
+using System.Globalization;
 using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace Lift.Api;
 
@@ -55,6 +60,20 @@ public static class LiftEndpoints
             return Results.Ok(exercises.Select(ToResponse));
         });
 
+        api.MapPost("/exercises/{id:guid}/weight-basis-preview", async (
+            Guid id, ExerciseWeightBasisPreviewInput input, LiftDbContext db, ClaimsPrincipal user) =>
+        {
+            if (input.TargetWeightBasis != ExerciseWeightBasis.PerSide)
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["targetWeightBasis"] = ["Historical conversion is available when changing recorded total loads to per-side loads."] });
+            var ownerId = Owner(user);
+            var exercise = await db.ExerciseLibrary.AsNoTracking()
+                .FirstOrDefaultAsync(x => x.Id == id && x.OwnerId == ownerId);
+            if (exercise is null) return Results.NotFound();
+            if (exercise.Kind != "strength")
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["targetWeightBasis"] = ["Weight basis applies to loaded strength exercises only."] });
+            return Results.Ok(await BuildWeightBasisPreview(db, exercise, ownerId));
+        });
+
         api.MapPost("/exercises", async (ExerciseLibraryInput input, LiftDbContext db, ClaimsPrincipal user) =>
         {
             var errors = Validate(input);
@@ -70,6 +89,8 @@ public static class LiftEndpoints
                 Name = input.Name.Trim(),
                 NormalizedName = normalizedName,
                 Kind = input.Kind,
+                WeightBasis = input.WeightBasis ?? ExerciseWeightBasis.Total,
+                OneRepMaxWeightBasis = input.OneRepMaxWeightBasis ?? input.WeightBasis ?? ExerciseWeightBasis.Total,
                 OneRepMaxKg = input.OneRepMaxKg
             };
             db.ExerciseLibrary.Add(exercise);
@@ -88,14 +109,70 @@ public static class LiftEndpoints
             if (await db.ExerciseLibrary.AnyAsync(x => x.OwnerId == ownerId && x.Id != id && x.NormalizedName == normalizedName))
                 return Results.Conflict(new { message = "An exercise with that name already exists." });
 
-            exercise.Name = input.Name.Trim();
-            exercise.NormalizedName = normalizedName;
-            exercise.Kind = input.Kind;
-            exercise.OneRepMaxKg = input.OneRepMaxKg;
-            await db.RoutineExerciseOptions.Where(x => x.ExerciseDefinitionId == id)
-                .ExecuteUpdateAsync(update => update.SetProperty(x => x.Name, exercise.Name));
-            await db.SaveChangesAsync();
-            return Results.Ok(ToResponse(exercise));
+            var nextBasis = input.WeightBasis ?? exercise.WeightBasis;
+            var oneRepMaxBasis = input.OneRepMaxWeightBasis ?? exercise.OneRepMaxWeightBasis;
+            if (!ExerciseWeightBasis.IsValid(nextBasis) || !ExerciseWeightBasis.IsApplicableTo(input.Kind, nextBasis))
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["weightBasis"] = ["Choose a valid basis for this exercise type."] });
+            if (!ExerciseWeightBasis.IsValid(oneRepMaxBasis))
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["oneRepMaxWeightBasis"] = ["Choose a valid basis for the entered 1RM."] });
+            var totalSnapshots = nextBasis == ExerciseWeightBasis.PerSide && input.Kind == "strength"
+                ? await WeightBasisSnapshots(db, ownerId, id, ExerciseWeightBasis.Total)
+                : [];
+            var needsConversion = nextBasis == ExerciseWeightBasis.PerSide && totalSnapshots.Count > 0;
+            if (needsConversion && input.BasisConversion is null)
+                return Results.Conflict(new
+                {
+                    code = "weight_basis_confirmation_required",
+                    message = "Review the affected workout sets and confirm their conversion before saving this basis.",
+                    preview = await BuildWeightBasisPreview(db, exercise, ownerId)
+                });
+            if (input.BasisConversion is not null && nextBasis != ExerciseWeightBasis.PerSide)
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["basisConversion"] = ["A conversion confirmation is only valid for per-side load."] });
+
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+            try
+            {
+                if (input.BasisConversion is not null)
+                {
+                    var rows = await WeightBasisSnapshots(db, ownerId, id, ExerciseWeightBasis.Total);
+                    var fingerprint = WeightBasisFingerprint(rows);
+                    if (input.BasisConversion.ExpectedWeightBasisVersion != exercise.WeightBasisVersion ||
+                        input.BasisConversion.ExpectedSetCount != rows.Count ||
+                        !string.Equals(input.BasisConversion.ExpectedFingerprint, fingerprint, StringComparison.Ordinal))
+                    {
+                        await transaction.RollbackAsync();
+                        return Results.Conflict(new { code = "weight_basis_preview_stale", message = "Saved exercise data changed. Review an updated conversion preview before saving." });
+                    }
+
+                    await WeightBasisSets(db, ownerId, id, ExerciseWeightBasis.Total)
+                        .ExecuteUpdateAsync(update => update
+                            .SetProperty(x => x.WeightKg, x => x.WeightKg / 2m)
+                            .SetProperty(x => x.WeightBasis, ExerciseWeightBasis.PerSide));
+                }
+
+                exercise.Name = input.Name.Trim();
+                exercise.NormalizedName = normalizedName;
+                exercise.Kind = input.Kind;
+                exercise.OneRepMaxKg = input.OneRepMaxKg;
+                exercise.WeightBasis = nextBasis;
+                exercise.OneRepMaxWeightBasis = oneRepMaxBasis;
+                exercise.WeightBasisVersion++;
+                await db.RoutineExerciseOptions.Where(x => x.ExerciseDefinitionId == id)
+                    .ExecuteUpdateAsync(update => update.SetProperty(x => x.Name, exercise.Name));
+                await db.SaveChangesAsync();
+                await transaction.CommitAsync();
+                return Results.Ok(ToResponse(exercise));
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                await transaction.RollbackAsync();
+                return Results.Conflict(new { code = "weight_basis_preview_stale", message = "This exercise changed in another request. Reload it and review the saved basis before trying again." });
+            }
+            catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.SerializationFailure)
+            {
+                await transaction.RollbackAsync();
+                return Results.Conflict(new { code = "weight_basis_preview_stale", message = "Workout data changed in another request. Review an updated conversion preview before saving." });
+            }
         });
 
         api.MapDelete("/exercises/{id:guid}", async (Guid id, LiftDbContext db, ClaimsPrincipal user) =>
@@ -366,6 +443,7 @@ public static class LiftEndpoints
             var performance = new List<object>();
             foreach (var exercise in active.Exercises.Where(x => !x.Skipped))
             {
+                var activeBasis = exercise.ExerciseDefinition?.WeightBasis ?? ExerciseWeightBasis.Total;
                 var matchingEntries = db.WorkoutExercises.AsNoTracking().Where(x => x.Kind == exercise.Kind);
                 if (exercise.ExerciseDefinitionId is Guid definitionId)
                     matchingEntries = matchingEntries.Where(x => x.ExerciseDefinitionId == definitionId);
@@ -394,6 +472,7 @@ public static class LiftEndpoints
                             set.Order,
                             set.Reps,
                             weightKg = exercise.Kind == "bodyweight" ? set.WeightKg ?? 0m : set.WeightKg,
+                            weightBasis = set.WeightBasis,
                             set.DurationSeconds
                         }))
                     .ToList();
@@ -409,7 +488,7 @@ public static class LiftEndpoints
                             OccurredAt = occurredAt,
                             CompletedAt = info.CompletedAt!.Value,
                             Date = info.WorkoutDay?.ToString("yyyy-MM-dd") ?? DateOnly.FromDateTime(occurredAt).ToString("yyyy-MM-dd"),
-                            Sets = sets.Select(set => new { set.Reps, set.weightKg, set.DurationSeconds }).ToList()
+                            Sets = sets.Select(set => new { set.Reps, set.weightKg, set.weightBasis, set.DurationSeconds }).ToList()
                         };
                     })
                     .OrderByDescending(x => x.OccurredAt)
@@ -422,14 +501,15 @@ public static class LiftEndpoints
                     {
                         reps = set.Reps,
                         weightKg = set.weightKg,
+                        weightBasis = set.weightBasis,
                         durationSeconds = set.DurationSeconds
                     })
                 }).ToList();
                 var bestByReps = exercise.Kind == "cardio"
                     ? []
                     : completedSets.Where(x => x.Reps is > 0 && x.weightKg.HasValue)
-                        .GroupBy(x => x.Reps!.Value)
-                        .Select(group => new { reps = group.Key, weightKg = group.Max(x => x.weightKg!.Value) })
+                        .GroupBy(x => new { Reps = x.Reps!.Value, x.weightBasis })
+                        .Select(group => new { reps = group.Key.Reps, weightKg = group.Max(x => x.weightKg!.Value), weightBasis = group.Key.weightBasis })
                         .OrderBy(x => x.reps)
                         .ToList();
 
@@ -439,6 +519,7 @@ public static class LiftEndpoints
                     exerciseId = exercise.ExerciseDefinitionId,
                     name = exercise.Name,
                     kind = exercise.Kind,
+                    weightBasis = activeBasis,
                     sessions = recentSessions,
                     bestByReps
                 });
@@ -522,6 +603,7 @@ public static class LiftEndpoints
                     ExerciseDefinitionId = exercise.Options.Count == 0 ? exercise.ExerciseDefinitionId : null,
                     Kind = exercise.Options.Count == 0 ? exercise.ExerciseDefinition?.Kind ?? "strength" : "strength",
                     OneRepMaxKg = exercise.Options.Count == 0 ? exercise.ExerciseDefinition?.OneRepMaxKg : null,
+                    OneRepMaxWeightBasis = exercise.Options.Count == 0 ? exercise.ExerciseDefinition?.OneRepMaxWeightBasis ?? ExerciseWeightBasis.Total : ExerciseWeightBasis.Total,
                     Section = exercise.Section,
                     TargetTempo = exercise.TargetTempo,
                     TargetHeartRateMin = exercise.TargetHeartRateMin,
@@ -537,7 +619,8 @@ public static class LiftEndpoints
                             ExerciseDefinitionId = exercise.ExerciseDefinitionId,
                             Name = exercise.ExerciseDefinition?.Name ?? exercise.Name,
                             Kind = exercise.ExerciseDefinition?.Kind ?? "strength",
-                            OneRepMaxKg = exercise.ExerciseDefinition?.OneRepMaxKg
+                            OneRepMaxKg = exercise.ExerciseDefinition?.OneRepMaxKg,
+                            OneRepMaxWeightBasis = exercise.ExerciseDefinition?.OneRepMaxWeightBasis ?? ExerciseWeightBasis.Total
                         }
                     }.Concat(exercise.Options.OrderBy(x => x.Order).Select(option => new WorkoutExerciseOption
                     {
@@ -545,13 +628,17 @@ public static class LiftEndpoints
                         ExerciseDefinitionId = option.ExerciseDefinitionId,
                         Name = option.ExerciseDefinition?.Name ?? option.Name,
                         Kind = option.ExerciseDefinition?.Kind ?? "strength",
-                        OneRepMaxKg = option.ExerciseDefinition?.OneRepMaxKg
+                        OneRepMaxKg = option.ExerciseDefinition?.OneRepMaxKg,
+                        OneRepMaxWeightBasis = option.ExerciseDefinition?.OneRepMaxWeightBasis ?? ExerciseWeightBasis.Total
                     })).ToList(),
                     Sets = Enumerable.Range(0, exercise.Sets).Select(setOrder => new WorkoutSet
                     {
                         Order = setOrder,
                         TargetReps = exercise.TargetReps,
-                        TargetDurationSeconds = exercise.TargetDurationSeconds
+                        TargetDurationSeconds = exercise.TargetDurationSeconds,
+                        WeightBasis = exercise.Options.Count == 0
+                            ? exercise.ExerciseDefinition?.WeightBasis ?? ExerciseWeightBasis.Total
+                            : ExerciseWeightBasis.Total
                     }).ToList()
                 }).ToList()
             };
@@ -624,11 +711,13 @@ public static class LiftEndpoints
                         ExerciseDefinitionId = definition.Id,
                         Kind = definition.Kind,
                         OneRepMaxKg = definition.OneRepMaxKg,
+                        OneRepMaxWeightBasis = definition.OneRepMaxWeightBasis,
                         Sets = Enumerable.Range(0, setCount).Select(order => new WorkoutSet
                         {
                             Order = order,
                             TargetReps = templates.Count > order ? templates[order].TargetReps : 8,
-                            TargetDurationSeconds = templates.Count > order ? templates[order].TargetDurationSeconds : null
+                            TargetDurationSeconds = templates.Count > order ? templates[order].TargetDurationSeconds : null,
+                            WeightBasis = definition.WeightBasis
                         }).ToList()
                     };
                     db.WorkoutExercises.Add(movement);
@@ -651,6 +740,8 @@ public static class LiftEndpoints
             if (exercise.ExerciseDefinitionId == choice.ExerciseDefinitionId)
             {
                 exercise.Skipped = false;
+                foreach (var set in exercise.Sets.Where(x => !x.Completed && x.WeightKg is null))
+                    set.WeightBasis = choice.ExerciseDefinition?.WeightBasis ?? ExerciseWeightBasis.Total;
                 await db.SaveChangesAsync();
                 return Results.Ok(ToResponse(session));
             }
@@ -662,7 +753,10 @@ public static class LiftEndpoints
             exercise.Name = choice.Name;
             exercise.Kind = choice.Kind;
             exercise.OneRepMaxKg = choice.OneRepMaxKg;
+            exercise.OneRepMaxWeightBasis = choice.ExerciseDefinition?.OneRepMaxWeightBasis ?? choice.OneRepMaxWeightBasis;
             exercise.Skipped = false;
+            foreach (var set in exercise.Sets.Where(x => !x.Completed && x.WeightKg is null))
+                set.WeightBasis = choice.ExerciseDefinition?.WeightBasis ?? ExerciseWeightBasis.Total;
             await db.SaveChangesAsync();
             return Results.Ok(ToResponse(session));
         });
@@ -692,6 +786,8 @@ public static class LiftEndpoints
             if (input.Completed && exercise.Kind == "cardio" && (input.DurationSeconds is null or < 1))
                 return Results.ValidationProblem(new Dictionary<string, string[]> { ["durationSeconds"] = ["Enter at least one second to complete a cardio interval."] });
 
+            if (!set.Completed && set.WeightKg is null && exercise.Kind == "strength")
+                set.WeightBasis = exercise.ExerciseDefinition?.WeightBasis ?? ExerciseWeightBasis.Total;
             set.WeightKg = input.WeightKg;
             set.Reps = input.Reps;
             set.Rpe = rpe;
@@ -798,17 +894,19 @@ public static class LiftEndpoints
             foreach (var session in sessions.OrderBy(x => x.EffectiveDate))
             {
                 var sets = session.Exercises.Where(x => x.ExerciseDefinitionId == id)
-                    .SelectMany(x => x.Sets.Where(set => set.Completed).Select(set => new { x.Kind, Set = set }))
+                    .SelectMany(x => x.Sets.Where(set => set.Completed && set.WeightBasis == exercise.WeightBasis)
+                        .Select(set => new { x.Kind, Set = set }))
                     .ToList();
                 if (sets.Count == 0) continue;
                 var loads = sets.Select(x => EffectiveLoad(x.Kind, x.Set)).Where(x => x.HasValue).Select(x => x!.Value).ToList();
                 var reps = sets.Sum(x => x.Set.Reps ?? 0);
                 var estimatedMax = sets.Select(x => EstimateOneRepMax(x.Kind, x.Set)).Where(x => x.HasValue).Select(x => x!.Value).ToList();
                 var volumeComplete = sets.All(x => EffectiveLoad(x.Kind, x.Set).HasValue && x.Set.Reps.HasValue);
-                decimal? volumeKg = volumeComplete ? sets.Sum(x => EffectiveLoad(x.Kind, x.Set)!.Value * x.Set.Reps!.Value) : null;
+                decimal? volumeKg = volumeComplete ? sets.Sum(x => ExerciseWeightBasis.TonnageLoad(x.Kind, x.Set)!.Value * x.Set.Reps!.Value) : null;
                 points.Add(new
                 {
                     date = session.WorkoutDay?.ToString("yyyy-MM-dd") ?? session.CompletedAt?.ToString("O"),
+                    weightBasis = exercise.WeightBasis,
                     bestLoadKg = loads.Count > 0 ? loads.Max() : (decimal?)null,
                     totalReps = reps,
                     estimatedOneRmKg = estimatedMax.Count > 0 ? estimatedMax.Max() : (decimal?)null,
@@ -816,7 +914,7 @@ public static class LiftEndpoints
                     volumeComplete
                 });
             }
-            return Results.Ok(new { exerciseId = exercise.Id, exercise.Name, points });
+            return Results.Ok(new { exerciseId = exercise.Id, exercise.Name, weightBasis = exercise.WeightBasis, points });
         });
 
         api.MapGet("/stats", async (LiftDbContext db, ClaimsPrincipal user) =>
@@ -830,16 +928,27 @@ public static class LiftEndpoints
                 .Sum(x => x.Exercises.Sum(e => e.Sets.Count(s => s.Completed)));
             var bests = sessions.SelectMany(x => x.Exercises)
                 .SelectMany(e => e.Sets.Where(s => s.Completed && s.WeightKg.HasValue)
-                    .Select(s => new { e.ExerciseDefinitionId, e.Name, s.WeightKg }))
-                .GroupBy(x => x.ExerciseDefinitionId?.ToString() ?? Normalize(x.Name), StringComparer.Ordinal)
-                .Select(g => new { exerciseId = g.First().ExerciseDefinitionId, exercise = g.First().Name, weightKg = g.Max(x => x.WeightKg) })
+                    .Select(s => new { e.ExerciseDefinitionId, e.Name, e.Kind, s.WeightBasis, s.WeightKg }))
+                .GroupBy(x => new
+                {
+                    Key = x.ExerciseDefinitionId?.ToString() ?? Normalize(x.Name),
+                    x.Kind,
+                    WeightBasis = x.Kind == "strength" ? x.WeightBasis : ExerciseWeightBasis.Total
+                })
+                .Select(g => new
+                {
+                    exerciseId = g.First().ExerciseDefinitionId,
+                    exercise = g.First().Name,
+                    weightBasis = g.Key.Kind == "strength" ? g.Key.WeightBasis : null,
+                    weightKg = g.Max(x => x.WeightKg)
+                })
                 .OrderBy(x => x.exercise)
                 .ToList();
             var personalRecords = sessions.SelectMany(session => session.Exercises
                     .Where(exercise => exercise.Kind != "cardio")
                     .SelectMany(exercise => exercise.Sets.Where(set => set.Completed)
                         .Select(set => new { exercise.ExerciseDefinitionId, exercise.Name, exercise.Kind, Set = set })))
-                .GroupBy(x => x.ExerciseDefinitionId?.ToString() ?? Normalize(x.Name), StringComparer.Ordinal)
+                .GroupBy(x => new { Key = x.ExerciseDefinitionId?.ToString() ?? Normalize(x.Name), x.Kind, x.Set.WeightBasis })
                 .Select(group =>
                 {
                     var rows = group.ToList();
@@ -851,6 +960,7 @@ public static class LiftEndpoints
                     {
                         exerciseId = rows[0].ExerciseDefinitionId,
                         exercise = rows[0].Name,
+                        weightBasis = group.Key.Kind == "strength" ? group.Key.WeightBasis : null,
                         heaviestSetKg = loadedRows.Count > 0 ? loadedRows.Max(row => row.Load) : (decimal?)null,
                         mostReps = mostReps?.Reps,
                         mostRepsAtKg = mostReps?.Load,
@@ -1037,6 +1147,46 @@ public static class LiftEndpoints
 
     private static string Normalize(string value) => value.Trim().ToUpperInvariant();
 
+    private static IQueryable<WorkoutSet> WeightBasisSets(
+        LiftDbContext db, string ownerId, Guid exerciseId, string basis) =>
+        db.WorkoutSets.Where(set => set.WeightBasis == basis &&
+            db.WorkoutExercises.Any(exercise => exercise.Id == set.ExerciseId &&
+                exercise.ExerciseDefinitionId == exerciseId && exercise.Kind == "strength" &&
+                db.WorkoutSessions.Any(session => session.Id == exercise.SessionId && session.OwnerId == ownerId)));
+
+    private static async Task<List<WeightBasisSetSnapshot>> WeightBasisSnapshots(
+        LiftDbContext db, string ownerId, Guid exerciseId, string basis) =>
+        await (from set in db.WorkoutSets.AsNoTracking()
+               join exercise in db.WorkoutExercises.AsNoTracking() on set.ExerciseId equals exercise.Id
+               join session in db.WorkoutSessions.AsNoTracking() on exercise.SessionId equals session.Id
+               where session.OwnerId == ownerId && exercise.ExerciseDefinitionId == exerciseId &&
+                     exercise.Kind == "strength" && set.WeightBasis == basis && set.WeightKg.HasValue
+               select new WeightBasisSetSnapshot(set.Id, set.WeightKg!.Value, session.Id))
+            .ToListAsync();
+
+    private static async Task<ExerciseWeightBasisPreview> BuildWeightBasisPreview(
+        LiftDbContext db, ExerciseDefinition exercise, string ownerId)
+    {
+        var rows = await WeightBasisSnapshots(db, ownerId, exercise.Id, ExerciseWeightBasis.Total);
+        return new ExerciseWeightBasisPreview(
+            exercise.WeightBasisVersion,
+            rows.Count,
+            rows.Select(x => x.SessionId).Distinct().Count(),
+            WeightBasisFingerprint(rows),
+            exercise.OneRepMaxKg,
+            exercise.OneRepMaxKg,
+            exercise.OneRepMaxWeightBasis,
+            rows.OrderBy(x => x.SetId).Take(3)
+                .Select(x => new WeightBasisConversionExample(x.WeightKg, x.WeightKg / 2m)).ToList());
+    }
+
+    private static string WeightBasisFingerprint(IEnumerable<WeightBasisSetSnapshot> rows)
+    {
+        var canonical = string.Join('\n', rows.OrderBy(x => x.SetId)
+            .Select(x => $"{x.SetId:N}:{x.WeightKg.ToString(CultureInfo.InvariantCulture)}"));
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
+    }
+
     private static bool IsValidTempo(string? tempo)
     {
         if (string.IsNullOrWhiteSpace(tempo)) return true;
@@ -1122,6 +1272,16 @@ public static class LiftEndpoints
             errors["name"] = ["Name must be 1 to 100 characters."];
         if (input.Kind is not ("strength" or "bodyweight" or "cardio"))
             errors["kind"] = ["Choose strength, bodyweight, or cardio."];
+        var weightBasis = input.WeightBasis ?? ExerciseWeightBasis.Total;
+        var oneRepMaxBasis = input.OneRepMaxWeightBasis ?? weightBasis;
+        if (!ExerciseWeightBasis.IsValid(weightBasis))
+            errors["weightBasis"] = ["Choose total, per-side, or added-plates load basis."];
+        else if (!ExerciseWeightBasis.IsApplicableTo(input.Kind, weightBasis))
+            errors["weightBasis"] = ["Weight basis applies to loaded strength exercises only."];
+        if (!ExerciseWeightBasis.IsValid(oneRepMaxBasis))
+            errors["oneRepMaxWeightBasis"] = ["Choose a valid basis for the entered 1RM."];
+        else if (!ExerciseWeightBasis.IsApplicableTo(input.Kind, oneRepMaxBasis))
+            errors["oneRepMaxWeightBasis"] = ["A per-side or added-plates 1RM basis applies to loaded strength exercises only."];
         if (input.OneRepMaxKg is < 1 or > 9999.99m)
             errors["oneRepMaxKg"] = ["Entered 1RM must be between 1 and 9,999.99 kg."];
         if (input.Kind == "cardio" && input.OneRepMaxKg.HasValue)
@@ -1175,13 +1335,7 @@ public static class LiftEndpoints
 
     private static readonly decimal[] RpeChartAtTen = [100m, 95.5m, 92.2m, 89.2m, 86.3m, 83.7m, 81.1m, 78.6m, 76.2m, 73.9m, 71.7m, 69.5m];
 
-    private static decimal? EffectiveLoad(string kind, WorkoutSet set) => kind switch
-    {
-        "bodyweight" when set.BodyMassKg.HasValue => set.BodyMassKg.Value + (set.WeightKg ?? 0m),
-        "bodyweight" => null,
-        "cardio" => null,
-        _ => set.WeightKg
-    };
+    private static decimal? EffectiveLoad(string kind, WorkoutSet set) => ExerciseWeightBasis.EffectiveLoad(kind, set);
 
     private static decimal? ChartPercentage(int? reps, decimal? rpe, decimal? rir)
     {
@@ -1234,11 +1388,13 @@ public static class LiftEndpoints
             .SelectMany(exercise => exercise.Sets.Where(set => set.Completed).Select(set => new { exercise.Kind, Set = set }))
             .ToList();
         if (completed.Count == 0) return (null, false);
+        if (completed.Any(set => !ExerciseWeightBasis.HasComparableFullLoad(set.Kind, set.Set)))
+            return (null, false);
         var tonnageKg = 0m;
         var tonnageComplete = true;
         foreach (var set in completed)
         {
-            var load = EffectiveLoad(set.Kind, set.Set);
+            var load = ExerciseWeightBasis.TonnageLoad(set.Kind, set.Set);
             if (!load.HasValue)
             {
                 tonnageComplete = false;
@@ -1264,12 +1420,19 @@ public static class LiftEndpoints
             targetRpm = x.TargetRpm, x.TargetDurationSeconds,
             options = new[]
             {
-                new { exerciseId = x.ExerciseDefinitionId, name = x.ExerciseDefinition?.Name ?? x.Name, kind = x.ExerciseDefinition?.Kind ?? "strength" }
+                new
+                {
+                    exerciseId = x.ExerciseDefinitionId,
+                    name = x.ExerciseDefinition?.Name ?? x.Name,
+                    kind = x.ExerciseDefinition?.Kind ?? "strength",
+                    weightBasis = x.ExerciseDefinition?.WeightBasis ?? ExerciseWeightBasis.Total
+                }
             }.Concat(x.Options.OrderBy(o => o.Order).Select(o => new
             {
                 exerciseId = o.ExerciseDefinitionId,
                 name = o.ExerciseDefinition?.Name ?? o.Name,
-                kind = o.ExerciseDefinition?.Kind ?? "strength"
+                kind = o.ExerciseDefinition?.Kind ?? "strength",
+                weightBasis = o.ExerciseDefinition?.WeightBasis ?? ExerciseWeightBasis.Total
             }))
         })
     };
@@ -1294,20 +1457,27 @@ public static class LiftEndpoints
             x.Id, x.Name, slotName = x.SlotName ?? x.Name, exerciseId = x.ExerciseDefinitionId,
             x.Order, routineSlotId = x.RoutineSlotId, x.GroupId, skipped = x.Skipped,
             groupType = GroupType(x.GroupId, session.Exercises.Count(member => member.GroupId == x.GroupId)),
-            kind = x.Kind, oneRepMaxKg = x.OneRepMaxKg,
+            kind = x.Kind,
+            weightBasis = x.ExerciseDefinition?.WeightBasis ?? ExerciseWeightBasis.Total,
+            oneRepMaxKg = x.OneRepMaxKg,
+            oneRepMaxWeightBasis = x.OneRepMaxWeightBasis,
             section = x.Section, targetTempo = x.TargetTempo,
             x.TargetHeartRateMin, x.TargetHeartRateMax, targetResistanceLevel = x.TargetResistanceLevel, targetRpm = x.TargetRpm,
             options = x.Options.OrderBy(o => o.Order).Select(o => new
             {
-                o.Id, exerciseId = o.ExerciseDefinitionId, o.Name, o.Kind, oneRepMaxKg = o.OneRepMaxKg
+                o.Id, exerciseId = o.ExerciseDefinitionId, o.Name, o.Kind,
+                weightBasis = o.ExerciseDefinition?.WeightBasis ?? ExerciseWeightBasis.Total,
+                oneRepMaxKg = o.OneRepMaxKg, oneRepMaxWeightBasis = o.OneRepMaxWeightBasis
             }),
             sets = x.Sets.OrderBy(s => s.Order).Select(s => new
             {
                 s.Id, s.Order, s.TargetReps, targetDurationSeconds = s.TargetDurationSeconds, s.DurationSeconds, s.HeartRateBpm,
                 resistanceLevel = s.ResistanceLevel, s.Rpm,
-                s.WeightKg, s.BodyMassKg, s.Reps, s.Rpe, s.Rir, actualTempo = s.ActualTempo,
+                s.WeightKg, weightBasis = s.WeightBasis, s.BodyMassKg, s.Reps, s.Rpe, s.Rir, actualTempo = s.ActualTempo,
                 estimatedOneRmKg = EstimateOneRepMax(x.Kind, s),
-                percentageOfOneRm = PercentageOfOneRepMax(x.Kind, x.OneRepMaxKg, s),
+                percentageOfOneRm = x.OneRepMaxKg.HasValue && x.OneRepMaxWeightBasis != s.WeightBasis
+                    ? null
+                    : PercentageOfOneRepMax(x.Kind, x.OneRepMaxKg, s),
                 s.Completed
             })
         })
@@ -1318,7 +1488,10 @@ public static class LiftEndpoints
         exercise.Id,
         exercise.Name,
         exercise.Kind,
+        weightBasis = exercise.WeightBasis,
         oneRepMaxKg = exercise.OneRepMaxKg,
+        oneRepMaxWeightBasis = exercise.OneRepMaxWeightBasis,
+        weightBasisVersion = exercise.WeightBasisVersion,
         exercise.CreatedAt
     };
 
@@ -1341,7 +1514,26 @@ public static class LiftEndpoints
 
 public sealed record ExerciseInput(string Name, int Sets, int TargetReps, Guid? ExerciseId = null, Guid? Id = null, List<ExerciseOptionInput>? Options = null, string Section = "work", string? TargetTempo = null, int? TargetHeartRateMin = null, int? TargetHeartRateMax = null, decimal? TargetResistanceLevel = null, decimal? TargetRpm = null, int? TargetDurationSeconds = null, Guid? GroupId = null);
 public sealed record ExerciseOptionInput(string Name, Guid? ExerciseId = null);
-public sealed record ExerciseLibraryInput(string Name, string Kind, decimal? OneRepMaxKg = null);
+public sealed record ExerciseLibraryInput(
+    string Name,
+    string Kind,
+    decimal? OneRepMaxKg = null,
+    string? WeightBasis = null,
+    string? OneRepMaxWeightBasis = null,
+    WeightBasisConversionConfirmation? BasisConversion = null);
+public sealed record ExerciseWeightBasisPreviewInput(string TargetWeightBasis);
+public sealed record WeightBasisConversionConfirmation(int ExpectedWeightBasisVersion, int ExpectedSetCount, string ExpectedFingerprint);
+public sealed record WeightBasisConversionExample(decimal BeforeKg, decimal AfterKg);
+public sealed record ExerciseWeightBasisPreview(
+    int WeightBasisVersion,
+    int AffectedSetCount,
+    int AffectedWorkoutCount,
+    string Fingerprint,
+    decimal? OneRepMaxBeforeKg,
+    decimal? OneRepMaxAfterKg,
+    string OneRepMaxWeightBasis,
+    IReadOnlyList<WeightBasisConversionExample> Examples);
+public sealed record WeightBasisSetSnapshot(Guid SetId, decimal WeightKg, Guid SessionId);
 public sealed record BodyweightInput(decimal WeightKg, DateOnly MeasuredOn);
 public sealed record RoutineInput(string Name, List<ExerciseInput> Exercises);
 public sealed record StartSessionInput(Guid? RoutineId, Guid? BlockSessionId = null);

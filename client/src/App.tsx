@@ -5,7 +5,10 @@ import {
   request,
   type BodyweightEntry,
   type ExerciseDefinition,
+  type ExerciseLibraryInput,
   type ExerciseKind,
+  type ExerciseWeightBasis,
+  type ExerciseWeightBasisPreview,
   type ExerciseProgress,
   type Routine,
   type RoutineInput,
@@ -16,6 +19,7 @@ import {
   type WorkoutPerformance,
   type WorkoutSet,
   type WorkoutSetInput,
+  weightBasisLabel,
 } from './api'
 
 import { AppShell, type Page } from './components/AppShell'
@@ -205,11 +209,7 @@ function App() {
     })
   }
 
-  async function saveExercise(input: {
-    name: string
-    kind: ExerciseKind
-    oneRepMaxKg: number | null
-  }) {
+  async function saveExercise(input: ExerciseLibraryInput) {
     await run(async () => {
       const current = editingExercise
       const saved = await request<ExerciseDefinition>(
@@ -921,8 +921,11 @@ function WorkoutPanel({
             {exercise.targetTempo
               ? ` · Target tempo ${exercise.targetTempo}`
               : ''}
+            {exercise.kind === 'strength'
+              ? ` · Logging ${weightBasisLabel(exercise.weightBasis)}`
+              : ''}
             {exercise.oneRepMaxKg
-              ? ` · Entered 1RM ${exercise.oneRepMaxKg} kg`
+              ? ` · Entered 1RM ${exercise.oneRepMaxKg} kg (${weightBasisLabel(exercise.oneRepMaxWeightBasis)})`
               : ''}
             {exercise.kind === 'cardio' &&
             exercise.targetHeartRateMin != null &&
@@ -983,6 +986,7 @@ function WorkoutPanel({
             key={`${exercise.exerciseId}:${set.id}`}
             set={set}
             kind={exercise.kind}
+            weightBasis={set.weightKg != null || set.completed ? set.weightBasis : exercise.weightBasis}
             oneRepMaxKg={exercise.oneRepMaxKg}
             targetHeartRateMin={exercise.targetHeartRateMin}
             targetHeartRateMax={exercise.targetHeartRateMax}
@@ -1200,6 +1204,7 @@ function WorkoutPanel({
 function SetRow({
   set,
   kind,
+  weightBasis,
   oneRepMaxKg,
   targetHeartRateMin,
   targetHeartRateMax,
@@ -1214,6 +1219,7 @@ function SetRow({
 }: {
   set: WorkoutSet
   kind: ExerciseKind
+  weightBasis: ExerciseWeightBasis
   oneRepMaxKg: number | null
   targetHeartRateMin: number | null
   targetHeartRateMax: number | null
@@ -1226,6 +1232,13 @@ function SetRow({
   showRpe?: boolean
   showRir?: boolean
 }) {
+  const weightLabel = kind === 'bodyweight'
+    ? 'Added load (kg)'
+    : weightBasis === 'perSide'
+      ? 'Per side / per dumbbell (kg)'
+      : weightBasis === 'addedPlates'
+        ? 'Added plates only (kg)'
+        : 'Total load (kg)'
   const [weight, setWeight] = useState(set.weightKg?.toString() ?? '')
   const [reps, setReps] = useState(set.reps?.toString() ?? '')
   const [rpe, setRpe] = useState(set.rpe?.toString() ?? '')
@@ -1386,8 +1399,8 @@ function SetRow({
         <div className="set-row-index">{set.order + 1}</div>
         <div className="active-set-primary">
           <label className="text-xs font-semibold text-muted">
-            {kind === 'bodyweight' ? 'Added load (kg)' : 'Weight (kg)'}
-            <input className="field mt-1 !bg-surface" type="number" min="0" max="9999.99" step="0.25" inputMode="decimal" value={weight} onChange={event => setWeight(event.target.value)} disabled={disabled} placeholder={kind === 'bodyweight' ? 'Optional' : undefined} />
+            {weightLabel}
+            <input className="field mt-1 !bg-surface" type="number" min="0" max="9999.99" step="0.001" inputMode="decimal" value={weight} onChange={event => setWeight(event.target.value)} disabled={disabled} placeholder={kind === 'bodyweight' ? 'Optional' : undefined} />
           </label>
           <label className="text-xs font-semibold text-muted">
             Reps <span className="font-normal">/ {set.targetReps}</span>
@@ -1416,13 +1429,13 @@ function SetRow({
         {set.order + 1}
       </div>
       <label className="text-xs font-semibold text-muted">
-        {kind === 'bodyweight' ? 'Added load (kg)' : 'Weight (kg)'}
+        {weightLabel}
         <input
           className="field mt-1 !bg-surface !py-2"
           type="number"
           min="0"
           max="9999.99"
-          step="0.25"
+          step="0.001"
           inputMode="decimal"
           value={weight}
           onChange={(e) => setWeight(e.target.value)}
@@ -1530,13 +1543,25 @@ function WorkoutPreviousPerformance({
 }) {
   const [selectedPoint, setSelectedPoint] = useState<number | null>(null)
   const targetReps = exercise.sets.find(set => !set.completed)?.targetReps ?? exercise.sets[0]?.targetReps ?? 0
-  const latest = performance?.sessions[0]
-  const best = performance?.bestByReps.find(item => item.reps === targetReps)
+  const hasCurrentBasisHistory = performance?.sessions.some(session =>
+    session.sets.some(set => set.weightBasis === exercise.weightBasis)) ?? false
+  const selectedWeightBasis = performance?.kind === 'strength'
+    ? hasCurrentBasisHistory
+      ? exercise.weightBasis
+      : performance.sessions.flatMap(session => session.sets)[0]?.weightBasis ?? exercise.weightBasis
+    : 'total'
+  const isFallbackBasis = performance?.kind === 'strength' && selectedWeightBasis !== exercise.weightBasis
+  const basisSessions = performance?.sessions.map(session => ({
+    ...session,
+    sets: session.sets.filter(set => set.weightBasis === selectedWeightBasis),
+  })).filter(session => session.sets.length > 0) ?? []
+  const latest = basisSessions[0]
+  const best = performance?.bestByReps.find(item => item.reps === targetReps && item.weightBasis === selectedWeightBasis)
   const exactLastSet = latest?.sets.filter(set => set.reps === targetReps).at(-1)
   const fallbackLastSet = latest?.sets.filter(set => set.reps != null).at(-1)
   const lastSet = exactLastSet ?? fallbackLastSet
   const trendPoints = performance && performance.kind !== 'cardio' && targetReps > 0
-    ? performance.sessions.slice().reverse().flatMap((session) => {
+    ? basisSessions.slice().reverse().flatMap((session) => {
       const matching = session.sets.filter(set => set.reps === targetReps && set.weightKg != null)
       if (matching.length === 0) return []
       const point = matching.at(-1)!
@@ -1555,7 +1580,8 @@ function WorkoutPreviousPerformance({
     const loadLabel = performance?.kind === 'bodyweight'
       ? lastSet.weightKg == null || lastSet.weightKg === 0 ? 'bodyweight only' : `bodyweight + ${lastSet.weightKg} kg`
       : lastSet.weightKg == null ? 'load not recorded' : `${lastSet.weightKg} kg`
-    lastLabel = `Last: ${loadLabel} × ${lastSet.reps}${exactLastSet ? '' : ' (different reps)'}`
+    const basisLabel = performance?.kind === 'strength' ? ` (${weightBasisLabel(selectedWeightBasis)})` : ''
+    lastLabel = `Last${basisLabel}: ${loadLabel} × ${lastSet.reps}${exactLastSet ? '' : ' (different reps)'}`
   } else if (!loading && !performance?.sessions.length) {
     lastLabel = 'No previous sets recorded'
   }
@@ -1573,7 +1599,8 @@ function WorkoutPreviousPerformance({
     <div className="workout-previous-performance" aria-live="polite">
       <p className="performance-summary">
         {loading ? 'Loading previous performance…' : lastLabel || (performance ? 'No previous sets recorded' : 'Previous performance unavailable')}
-        {best && <span> · Best @{targetReps}: {performance?.kind === 'bodyweight' ? best.weightKg === 0 ? 'bodyweight only' : `+${best.weightKg} kg added` : `${best.weightKg} kg`}</span>}
+        {best && <span> · Best @{targetReps}: {performance?.kind === 'bodyweight' ? best.weightKg === 0 ? 'bodyweight only' : `+${best.weightKg} kg added` : `${best.weightKg} kg${performance?.kind === 'strength' ? ` (${weightBasisLabel(best.weightBasis)})` : ''}`}</span>}
+        {isFallbackBasis && <span> · No previous sets in the current {weightBasisLabel(exercise.weightBasis)} basis yet; showing the latest {weightBasisLabel(selectedWeightBasis)} record</span>}
       </p>
       {performance?.kind !== 'cardio' && performance && (
         <details className="mini-trend">
@@ -1588,12 +1615,12 @@ function WorkoutPreviousPerformance({
               </svg>
               <div className="mini-trend-points">
                 {trendPoints.map((point, index) => (
-                  <button type="button" key={`${point.date}:${index}`} aria-pressed={selectedPoint === index} aria-label={`${dateLabel(point.date)}: ${point.weightKg} kilograms by ${point.reps} reps`} onClick={() => setSelectedPoint(index)}>
+                  <button type="button" key={`${point.date}:${index}`} aria-pressed={selectedPoint === index} aria-label={`${dateLabel(point.date)}: ${point.weightKg} kilograms ${performance.kind === 'strength' ? weightBasisLabel(selectedWeightBasis) : ''} by ${point.reps} reps`} onClick={() => setSelectedPoint(index)}>
                     {new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(new Date(`${point.date}T12:00:00`))}
                   </button>
                 ))}
               </div>
-              {selected && <p className="mini-trend-selection">{dateLabel(selected.date)} · {performance.kind === 'bodyweight' ? selected.weightKg === 0 ? 'bodyweight only' : `bodyweight + ${selected.weightKg} kg` : `${selected.weightKg} kg`} × {selected.reps} reps</p>}
+              {selected && <p className="mini-trend-selection">{dateLabel(selected.date)} · {performance.kind === 'bodyweight' ? selected.weightKg === 0 ? 'bodyweight only' : `bodyweight + ${selected.weightKg} kg` : `${selected.weightKg} kg${performance.kind === 'strength' ? ` (${weightBasisLabel(selectedWeightBasis)})` : ''}`} × {selected.reps} reps</p>}
             </>
           )}
         </details>
@@ -2110,10 +2137,13 @@ function ProgressPage({
             {stats.personalRecords.map((record) => (
               <div
                 className="grid gap-2 py-4 sm:grid-cols-[minmax(0,1fr)_2fr] sm:items-center"
-                key={record.exerciseId ?? record.exercise}
+                key={`${record.exerciseId ?? record.exercise}:${record.weightBasis}`}
               >
                 <p className="font-bold">{record.exercise}</p>
                 <div className="flex flex-wrap gap-2 text-xs">
+                  {record.weightBasis && <span className="rounded-lg bg-paper px-2.5 py-1.5">
+                    {weightBasisLabel(record.weightBasis)}
+                  </span>}
                   {record.heaviestSetKg != null && (
                     <span className="rounded-lg bg-paper px-2.5 py-1.5">
                       Heaviest {record.heaviestSetKg} kg
@@ -2190,6 +2220,7 @@ function ExerciseProgressPanel({
     { id: 'volume', label: 'Volume', unit: 'kg' },
   ]
   const activeMetric = metrics.find((item) => item.id === metric)!
+  const selectedExercise = exercises.find((exercise) => exercise.id === selected)
   const values = (progress?.points ?? [])
     .map((point, index) => ({
       point,
@@ -2292,6 +2323,11 @@ function ExerciseProgressPanel({
           <p className="px-2 text-sm font-semibold">
             {activeMetric.label} · {activeMetric.unit}
           </p>
+          {selectedExercise?.kind === 'strength' && (
+            <p className="px-2 pt-1 text-xs text-muted">
+              {weightBasisLabel(progress?.weightBasis ?? selectedExercise.weightBasis)} history only. Per-side volume counts both sides; added-plates-only volume includes plates only.
+            </p>
+          )}
           <svg
             viewBox="0 0 800 220"
             className="progress-svg mt-2 h-56 w-full"
@@ -2379,6 +2415,10 @@ function SessionComparisonPanel({ history }: { history: WorkoutSession[] }) {
   function summary(exercise: WorkoutSession['exercises'][number] | undefined) {
     if (!exercise) return null
     const sets = exercise.sets.filter((set) => set.completed)
+    const strengthBases = exercise.kind === 'strength'
+      ? [...new Set(sets.filter(set => set.weightKg != null).map(set => set.weightBasis))]
+      : []
+    const basisMixed = strengthBases.length > 1
     const loads = sets
       .map((set) =>
         exercise.kind === 'cardio'
@@ -2393,6 +2433,8 @@ function SessionComparisonPanel({ history }: { history: WorkoutSession[] }) {
     const completeVolume =
       sets.length > 0 &&
       exercise.kind !== 'cardio' &&
+      !basisMixed &&
+      !sets.some(set => exercise.kind === 'strength' && set.weightBasis === 'addedPlates') &&
       sets.every(
         (set) =>
           set.reps != null &&
@@ -2406,18 +2448,20 @@ function SessionComparisonPanel({ history }: { history: WorkoutSession[] }) {
             sum +
             (exercise.kind === 'bodyweight'
               ? (set.bodyMassKg ?? 0) + (set.weightKg ?? 0)
-              : (set.weightKg ?? 0)) *
+            : (set.weightKg ?? 0) * (exercise.kind === 'strength' && set.weightBasis === 'perSide' ? 2 : 1)) *
               (set.reps ?? 0),
           0,
         )
       : null
-    const estimates = sets
+    const estimates = (basisMixed ? [] : sets)
       .map((set) => set.estimatedOneRmKg)
       .filter((value): value is number => value != null)
     return {
       setCount: sets.length,
       totalReps: sets.reduce((sum, set) => sum + (set.reps ?? 0), 0),
-      bestLoadKg: loads.length ? Math.max(...loads) : null,
+      bestLoadKg: !basisMixed && loads.length ? Math.max(...loads) : null,
+      weightBasis: strengthBases.length === 1 ? strengthBases[0] : null,
+      basisMixed,
       estimatedOneRmKg: estimates.length ? Math.max(...estimates) : null,
       volumeKg,
       durationSeconds: sets.reduce(
@@ -2554,6 +2598,10 @@ function SessionComparisonPanel({ history }: { history: WorkoutSession[] }) {
                     row.left.exerciseId &&
                     row.left.exerciseId === row.right.exerciseId,
                   )
+          const sameWeightBasis = Boolean(
+            sameExercise && !a.basisMixed && !b?.basisMixed &&
+            (row.left.kind !== 'strength' || a.weightBasis === b?.weightBasis),
+          )
                   return (
                     <article
                       className="rounded-xl border border-line p-4"
@@ -2566,8 +2614,10 @@ function SessionComparisonPanel({ history }: { history: WorkoutSession[] }) {
                         </h3>
                         {row.right && (
                           <span className="text-xs text-muted">
-                            {sameExercise
-                              ? 'Same movement'
+                            {sameExercise && sameWeightBasis
+                              ? 'Same movement and weight basis'
+                              : sameExercise
+                                ? 'Same movement; weight bases differ or are mixed'
                               : `Different choices: ${row.left.name} · ${row.right.name}`}
                           </span>
                         )}
@@ -2578,9 +2628,9 @@ function SessionComparisonPanel({ history }: { history: WorkoutSession[] }) {
                           <span className="font-semibold">{row.left.name}</span>
                           <br />
                           <span className="text-xs text-muted">
-                            {a.setCount} sets · {a.totalReps} reps · best load{' '}
+                            {a.setCount} sets · {a.totalReps} reps · {a.basisMixed ? 'mixed weight bases' : a.weightBasis ? weightBasisLabel(a.weightBasis) : ''} · best load{' '}
                             {display(a.bestLoadKg, 'kg')} · e1RM{' '}
-                            {display(a.estimatedOneRmKg, 'kg')} · volume{' '}
+                            {display(a.estimatedOneRmKg, 'kg')} · normalized volume{' '}
                             {display(a.volumeKg, 'kg')}
                             {row.left.kind === 'cardio'
                               ? ` · ${durationLabel(a.durationSeconds)}`
@@ -2596,9 +2646,9 @@ function SessionComparisonPanel({ history }: { history: WorkoutSession[] }) {
                               </span>
                               <br />
                               <span className="text-xs text-muted">
-                                {b?.setCount} sets · {b?.totalReps} reps · best
+                                {b?.setCount} sets · {b?.totalReps} reps · {b?.basisMixed ? 'mixed weight bases' : b?.weightBasis ? weightBasisLabel(b.weightBasis) : ''} · best
                                 load {display(b?.bestLoadKg, 'kg')} · e1RM{' '}
-                                {display(b?.estimatedOneRmKg, 'kg')} · volume{' '}
+                                {display(b?.estimatedOneRmKg, 'kg')} · normalized volume{' '}
                                 {display(b?.volumeKg, 'kg')}
                                 {row.right.kind === 'cardio'
                                   ? ` · ${durationLabel(b?.durationSeconds ?? 0)}`
@@ -2612,8 +2662,10 @@ function SessionComparisonPanel({ history }: { history: WorkoutSession[] }) {
                           )}
                         </p>
                         <p className="text-xs text-muted">
-                          {sameExercise && b
-                            ? `Change: best load ${change(a.bestLoadKg, b.bestLoadKg, 'kg')} · reps ${change(a.totalReps, b.totalReps, 'reps')} · e1RM ${change(a.estimatedOneRmKg, b.estimatedOneRmKg, 'kg')} · volume ${change(a.volumeKg, b.volumeKg, 'kg')}`
+                          {sameExercise && b && sameWeightBasis
+                            ? `Change: best load ${change(a.bestLoadKg, b.bestLoadKg, 'kg')} · reps ${change(a.totalReps, b.totalReps, 'reps')} · e1RM ${change(a.estimatedOneRmKg, b.estimatedOneRmKg, 'kg')} · normalized volume ${change(a.volumeKg, b.volumeKg, 'kg')}`
+                            : sameExercise && b
+                              ? `Reps change ${change(a.totalReps, b.totalReps, 'reps')}. Loads, estimated 1RM, and volume are not compared across weight bases.`
                             : 'Movement choices differ; each movement is summarized separately.'}
                         </p>
                       </div>
@@ -2660,11 +2712,11 @@ function HistoryPage({ history, exerciseLibrary, onRefresh, focusedSessionId }: 
       description = `${load} × ${set.reps}`
     } else if (exercise.kind === 'cardio')
       description = `${durationLabel(set.durationSeconds ?? 0)}${set.heartRateBpm != null ? ` · ${set.heartRateBpm} bpm` : ''}${set.resistanceLevel != null ? ` · resistance ${set.resistanceLevel}` : ''}${set.rpm != null ? ` · ${set.rpm} RPM` : ''}`
-    else description = `${set.weightKg} kg × ${set.reps}`
+    else description = `${set.weightKg} kg ${weightBasisLabel(set.weightBasis)} × ${set.reps}`
     const details = [
       set.percentageOfOneRm != null ? `${set.percentageOfOneRm}% 1RM` : '',
       set.estimatedOneRmKg != null
-        ? `estimated 1RM ${set.estimatedOneRmKg} kg`
+        ? `estimated 1RM ${set.estimatedOneRmKg} kg${exercise.kind === 'strength' ? ` (${weightBasisLabel(set.weightBasis)})` : ''}`
         : '',
       set.actualTempo ? `tempo ${set.actualTempo}` : '',
     ].filter(Boolean)
@@ -2804,7 +2856,7 @@ function HistoryEditor({ session, exerciseLibrary, onClose, onRefresh }: { sessi
     <label className="mt-5 flex items-center gap-3"><input type="checkbox" checked={!excluded} onChange={e => setExcluded(!e.target.checked)} /> Include this workout in progress and statistics</label>
     <p className="mt-5 text-sm text-muted">Save each set individually. Changes to sets take effect immediately.</p>
     <section className="mt-6 rounded-xl border border-line p-4"><h3 className="font-bold">Add a missed exercise</h3><label className="mt-3 block text-sm">Exercise<select className="field mt-2 min-h-12" value={newExerciseId} onChange={e => setNewExerciseId(e.target.value)}><option value="">Choose from your library</option>{exerciseLibrary.map(exercise => <option key={exercise.id} value={exercise.id}>{exercise.name}</option>)}</select></label><label className="mt-3 block text-sm">Sets<input className="field mt-2 min-h-12" type="number" inputMode="numeric" min="1" max="20" value={newSetCount} onChange={e => setNewSetCount(e.target.value)} /></label><button type="button" className="button-accent mt-4 min-h-12 w-full sm:w-auto" disabled={busy || !newExerciseId || Number(newSetCount) < 1 || Number(newSetCount) > 20} onClick={addExercise}>Add exercise</button></section>
-    {current.exercises.map(exercise => <section key={exercise.id} className="mt-5"><h3 className="mb-3 font-bold">{exercise.name}{exercise.skipped ? ' · skipped' : ''}</h3>{!exercise.skipped && <label className="mb-3 block text-sm">Correct exercise<select className="field mt-2 min-h-12" value={exercise.exerciseId ?? ""} disabled={busy} onChange={e => changeChoice(exercise, e.target.value)}><option value="" disabled>{exercise.name}</option>{exerciseLibrary.filter(option => option.kind === exercise.kind).map(option => <option key={option.id} value={option.id}>{option.name}</option>)}</select></label>}<div className="workout-exercise space-y-2">{exercise.sets.map(set => <SetRow key={`${set.id}:${set.weightKg}:${set.reps}:${set.completed}:${set.durationSeconds}`} set={set} kind={exercise.kind} oneRepMaxKg={exercise.oneRepMaxKg} targetHeartRateMin={exercise.targetHeartRateMin} targetHeartRateMax={exercise.targetHeartRateMax} targetResistanceLevel={exercise.targetResistanceLevel} targetRpm={exercise.targetRpm} busy={busy} disabled={false} onSave={value => saveSet(set.id, value)} />)}</div></section>)}
+    {current.exercises.map(exercise => <section key={exercise.id} className="mt-5"><h3 className="mb-3 font-bold">{exercise.name}{exercise.skipped ? ' · skipped' : ''}{exercise.kind === 'strength' ? ` · ${weightBasisLabel(exercise.weightBasis)}` : ''}</h3>{!exercise.skipped && <label className="mb-3 block text-sm">Correct exercise<select className="field mt-2 min-h-12" value={exercise.exerciseId ?? ""} disabled={busy} onChange={e => changeChoice(exercise, e.target.value)}><option value="" disabled>{exercise.name}</option>{exerciseLibrary.filter(option => option.kind === exercise.kind).map(option => <option key={option.id} value={option.id}>{option.name}</option>)}</select></label>}<div className="workout-exercise space-y-2">{exercise.sets.map(set => <SetRow key={`${set.id}:${set.weightKg}:${set.reps}:${set.completed}:${set.durationSeconds}`} set={set} kind={exercise.kind} weightBasis={set.weightBasis} oneRepMaxKg={exercise.oneRepMaxKg} targetHeartRateMin={exercise.targetHeartRateMin} targetHeartRateMax={exercise.targetHeartRateMax} targetResistanceLevel={exercise.targetResistanceLevel} targetRpm={exercise.targetRpm} busy={busy} disabled={false} onSave={value => saveSet(set.id, value)} />)}</div></section>)}
     <div className="mt-8 flex justify-end gap-3 border-t border-line pt-5"><button type="button" className="button-quiet" onClick={onClose}>Close</button><button className="button-primary" disabled={busy}>Save workout</button></div>
   </form></Modal>
 }
@@ -2899,15 +2951,16 @@ function ExercisesPage({
               </div>
               <h2>{exercise.name}</h2>
               <p>
-                {exercise.oneRepMaxKg ? (
-                  <>
-                    <strong>{exercise.oneRepMaxKg}</strong> kg entered 1RM
-                  </>
-                ) : exercise.kind === 'cardio' ? (
-                  'Cardio exercise'
-                ) : (
-                  'Strength exercise'
-                )}
+                {exercise.kind === 'strength'
+                  ? `Logging basis: ${weightBasisLabel(exercise.weightBasis)}`
+                  : exercise.kind === 'bodyweight'
+                    ? 'Bodyweight · added load'
+                    : 'Cardio exercise'}
+              </p>
+              <p>
+                {exercise.oneRepMaxKg
+                  ? <><strong>{exercise.oneRepMaxKg}</strong> kg entered 1RM · {weightBasisLabel(exercise.oneRepMaxWeightBasis)}</>
+                  : 'No entered 1RM'}
               </p>
               <div className="exercise-tile-footer">
                 <button className="text-link" onClick={() => onEdit(exercise)}>
@@ -2964,23 +3017,61 @@ function ExerciseEditor({
   busy: boolean
   error?: string
   onClose: () => void
-  onSave: (input: {
-    name: string
-    kind: ExerciseKind
-    oneRepMaxKg: number | null
-  }) => void
+  onSave: (input: ExerciseLibraryInput) => void
 }) {
   const [name, setName] = useState(exercise?.name ?? '')
   const [kind, setKind] = useState<ExerciseKind>(exercise?.kind ?? 'strength')
+  const [weightBasis, setWeightBasis] = useState<ExerciseWeightBasis>(exercise?.weightBasis ?? 'total')
   const [oneRepMax, setOneRepMax] = useState(
     exercise?.oneRepMaxKg?.toString() ?? '',
   )
-  function submit(event: FormEvent) {
-    event.preventDefault()
-    onSave({
+  const [oneRepMaxBasis, setOneRepMaxBasis] = useState<ExerciseWeightBasis>(exercise?.oneRepMaxWeightBasis ?? exercise?.weightBasis ?? 'total')
+  const [oneRepMaxChanged, setOneRepMaxChanged] = useState(false)
+  const [conversionPreview, setConversionPreview] = useState<ExerciseWeightBasisPreview | null>(null)
+  const [pendingSave, setPendingSave] = useState<ExerciseLibraryInput | null>(null)
+  const [previewError, setPreviewError] = useState('')
+  function exerciseInput(): ExerciseLibraryInput {
+    return {
       name,
       kind,
       oneRepMaxKg: oneRepMax === '' ? null : Number(oneRepMax),
+      weightBasis: kind === 'strength' ? weightBasis : 'total',
+      oneRepMaxWeightBasis: kind !== 'strength'
+        ? 'total'
+        : oneRepMaxChanged || !exercise ? weightBasis : oneRepMaxBasis,
+    }
+  }
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    const next = exerciseInput()
+    setPreviewError('')
+    if (exercise && kind === 'strength' && weightBasis === 'perSide') {
+      try {
+        const preview = await request<ExerciseWeightBasisPreview>(
+          `/api/exercises/${exercise.id}/weight-basis-preview`,
+          { method: 'POST', body: json({ targetWeightBasis: 'perSide' }) },
+        )
+        if (preview.affectedSetCount > 0) {
+          setPendingSave(next)
+          setConversionPreview(preview)
+          return
+        }
+      } catch (cause) {
+        setPreviewError(cause instanceof Error ? cause.message : 'Could not preview the saved sets.')
+        return
+      }
+    }
+    onSave(next)
+  }
+  function confirmConversion() {
+    if (!conversionPreview || !pendingSave) return
+    onSave({
+      ...pendingSave,
+      basisConversion: {
+        expectedWeightBasisVersion: conversionPreview.weightBasisVersion,
+        expectedSetCount: conversionPreview.affectedSetCount,
+        expectedFingerprint: conversionPreview.fingerprint,
+      },
     })
   }
   return (
@@ -3007,6 +3098,7 @@ function ExerciseEditor({
             {error}
           </p>
         )}
+        {previewError && <p role="alert" className="error-banner mt-5">{previewError}</p>}
         <label className="mt-7 block text-sm font-bold">
           Exercise name
           <input
@@ -3027,7 +3119,10 @@ function ExerciseEditor({
             onChange={(event) => {
               const nextKind = event.target.value as ExerciseKind
               setKind(nextKind)
+              if (nextKind !== 'strength') setWeightBasis('total')
               if (nextKind === 'cardio') setOneRepMax('')
+              setConversionPreview(null)
+              setPendingSave(null)
             }}
           >
             <option value="strength">Loaded strength</option>
@@ -3035,9 +3130,41 @@ function ExerciseEditor({
             <option value="cardio">Cardio</option>
           </select>
         </label>
+        {kind === 'strength' && (
+          <div className="mt-5">
+            <label className="block text-sm font-bold" htmlFor="exercise-weight-basis">Weight entry basis</label>
+            <select
+              id="exercise-weight-basis"
+              className="field mt-2"
+              value={weightBasis}
+              onChange={(event) => {
+                setWeightBasis(event.target.value as ExerciseWeightBasis)
+                setConversionPreview(null)
+                setPendingSave(null)
+              }}
+            >
+              <option value="total">Total · one load for the whole movement</option>
+              <option value="perSide">Per side / per dumbbell</option>
+              <option value="addedPlates">Added plates only</option>
+            </select>
+            <p className="mt-2 text-xs leading-5 text-muted">
+              {weightBasis === 'perSide'
+                ? 'Enter the load for one matching side or dumbbell. A dual-stack cable uses one stack value.'
+                : weightBasis === 'addedPlates'
+                  ? 'Enter all added plate weight. Do not estimate a fixed bar or lever contribution.'
+                  : 'Enter the total load for the full movement. This is the existing default.'}
+            </p>
+            {exercise && weightBasis === 'perSide' && (
+              <p className="mt-2 text-xs leading-5 text-muted">When saved sets use total load, LIFT previews and asks before converting those records. Other saved bases stay separate.</p>
+            )}
+          </div>
+        )}
+        {kind === 'bodyweight' && (
+          <p className="mt-3 text-xs leading-5 text-muted">Bodyweight sets continue to record added load separately from the saved body-mass snapshot.</p>
+        )}
         {kind !== 'cardio' && (
           <label className="mt-5 block text-sm font-bold">
-            Entered 1RM (kg){' '}
+            Entered 1RM (kg · {weightBasisLabel(oneRepMaxChanged || !exercise ? weightBasis : oneRepMaxBasis)}){' '}
             <span className="font-normal text-muted">(optional)</span>
             <input
               className="field mt-2"
@@ -3047,23 +3174,35 @@ function ExerciseEditor({
               step="0.25"
               inputMode="decimal"
               value={oneRepMax}
-              onChange={(event) => setOneRepMax(event.target.value)}
+              onChange={(event) => {
+                setOneRepMax(event.target.value)
+                setOneRepMaxChanged(true)
+                setOneRepMaxBasis(weightBasis)
+              }}
               placeholder="Use a recent tested max"
             />
           </label>
         )}
         <p className="mt-3 text-xs leading-5 text-muted">
-          Estimated 1RMs use a generalized RPE chart for sets of 1–12 reps at
-          RPE 6–10. Treat them as estimates; your chart may differ by lift.
+          Saved 1RMs keep their recorded basis and are used only with matching sets. Estimated 1RMs use a generalized RPE chart for sets of 1–12 reps at RPE 6–10.
         </p>
-        <div className="mt-8 flex justify-end gap-3 border-t border-line pt-5">
-          <button type="button" className="button-quiet" onClick={onClose}>
-            Cancel
-          </button>
-          <button className="button-primary" disabled={busy}>
-            {busy ? 'Saving…' : 'Save exercise'}
-          </button>
-        </div>
+        {conversionPreview && pendingSave ? (
+          <section role="alertdialog" aria-label="Confirm load conversion" className="mt-6 rounded-xl border border-accent/40 bg-paper p-4">
+            <h3 className="font-bold">Convert recorded total loads?</h3>
+            <p className="mt-2 text-sm leading-6">This will halve {conversionPreview.affectedSetCount} saved sets across {conversionPreview.affectedWorkoutCount} workouts for this exercise. Reps and workout dates stay unchanged.</p>
+            {conversionPreview.examples.length > 0 && <p className="mt-2 text-sm text-muted">Examples: {conversionPreview.examples.map(item => `${item.beforeKg} kg → ${item.afterKg} kg`).join(' · ')}</p>}
+            {conversionPreview.oneRepMaxBeforeKg != null && <p className="mt-2 text-sm text-muted">Entered 1RM stays {conversionPreview.oneRepMaxBeforeKg} kg in the {weightBasisLabel(conversionPreview.oneRepMaxWeightBasis)} basis. It is not compared with sets in another basis.</p>}
+            <div className="mt-4 flex flex-wrap justify-end gap-2">
+              <button type="button" className="button-quiet min-h-11" disabled={busy} onClick={() => { setConversionPreview(null); setPendingSave(null) }}>Back</button>
+              <button type="button" className="button-primary min-h-11" disabled={busy} onClick={confirmConversion}>{busy ? 'Saving…' : 'Confirm conversion and save'}</button>
+            </div>
+          </section>
+        ) : (
+          <div className="mt-8 flex justify-end gap-3 border-t border-line pt-5">
+            <button type="button" className="button-quiet" onClick={onClose}>Cancel</button>
+            <button className="button-primary" disabled={busy}>{busy ? 'Saving…' : 'Save exercise'}</button>
+          </div>
+        )}
       </form>
     </Modal>
   )

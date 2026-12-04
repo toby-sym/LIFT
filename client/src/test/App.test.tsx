@@ -36,28 +36,40 @@ const exercises: ExerciseDefinition[] = [
     id: 'cable',
     name: 'Cable incline press',
     kind: 'strength',
+    weightBasis: 'total',
     oneRepMaxKg: 100,
+    oneRepMaxWeightBasis: 'total',
+    weightBasisVersion: 1,
     createdAt: date,
   },
   {
     id: 'machine',
     name: 'Machine incline press',
     kind: 'strength',
+    weightBasis: 'total',
     oneRepMaxKg: null,
+    oneRepMaxWeightBasis: 'total',
+    weightBasisVersion: 1,
     createdAt: date,
   },
   {
     id: 'bike',
     name: 'Stationary bike',
     kind: 'cardio',
+    weightBasis: 'total',
     oneRepMaxKg: null,
+    oneRepMaxWeightBasis: 'total',
+    weightBasisVersion: 1,
     createdAt: date,
   },
   {
     id: 'row',
     name: 'Chest-supported row',
     kind: 'strength',
+    weightBasis: 'total',
     oneRepMaxKg: null,
+    oneRepMaxWeightBasis: 'total',
+    weightBasisVersion: 1,
     createdAt: date,
   },
 ]
@@ -66,6 +78,7 @@ const set: WorkoutSet = {
   order: 0,
   targetReps: 8,
   weightKg: null,
+  weightBasis: 'total',
   bodyMassKg: null,
   reps: null,
   rpe: null,
@@ -102,7 +115,9 @@ const session: WorkoutSession = {
       routineSlotId: 'routine-slot-1',
       exerciseId: 'cable',
       kind: 'strength',
+      weightBasis: 'total',
       oneRepMaxKg: 100,
+      oneRepMaxWeightBasis: 'total',
       section: 'work',
       targetTempo: null,
       targetHeartRateMin: null,
@@ -119,7 +134,9 @@ const session: WorkoutSession = {
           exerciseId: e.id,
           name: e.name,
           kind: e.kind,
+          weightBasis: e.weightBasis,
           oneRepMaxKg: e.oneRepMaxKg,
+          oneRepMaxWeightBasis: e.oneRepMaxWeightBasis,
         })),
       sets: [set],
     },
@@ -138,7 +155,7 @@ const routine: Routine = {
       groupType: null,
       options: exercises
         .slice(0, 2)
-        .map((e) => ({ exerciseId: e.id, name: e.name, kind: e.kind })),
+        .map((e) => ({ exerciseId: e.id, name: e.name, kind: e.kind, weightBasis: e.weightBasis })),
       sets: 3,
       targetReps: 8,
       section: 'work',
@@ -423,7 +440,7 @@ describe('Training studio', () => {
       method: 'POST',
       body: JSON.stringify({ routineId: 'routine-1' }),
     })
-    expect(screen.getByLabelText('Weight (kg)')).toBeTruthy()
+    expect(screen.getByLabelText('Total load (kg)')).toBeTruthy()
   })
 
   it('selects and switches routine variations in place without skipping the slot', async () => {
@@ -447,7 +464,7 @@ describe('Training studio', () => {
     expect(active!.exercises).toHaveLength(1)
     expect(active!.exercises[0].sets).toEqual([set])
     expect(screen.queryByText('Skipped from this workout')).toBeNull()
-    expect(screen.getByLabelText('Weight (kg)')).toBeTruthy()
+    expect(screen.getByLabelText('Total load (kg)')).toBeTruthy()
 
     fireEvent.change(choice, { target: { value: 'cable' } })
     await waitFor(() => expect(active!.exercises[0]).toMatchObject({
@@ -542,13 +559,13 @@ describe('Training studio', () => {
     workoutSettings = { showRpe: false, showRir: false }
     performanceData = {
       sessionId: 'session-1',
-      exercises: [{ workoutExerciseId: 'slot-1', exerciseId: 'cable', name: 'Cable incline press', kind: 'strength', sessions: [], bestByReps: [] }],
+      exercises: [{ workoutExerciseId: 'slot-1', exerciseId: 'cable', name: 'Cable incline press', kind: 'strength', weightBasis: 'total', sessions: [], bestByReps: [] }],
     }
     await openApp()
     expect(screen.queryByLabelText('RPE')).toBeNull()
     expect(screen.queryByLabelText('RIR')).toBeNull()
     expect(screen.getByText('Optional effort and tempo')).toBeTruthy()
-    const weight = screen.getByLabelText('Weight (kg)') as HTMLInputElement
+    const weight = screen.getByLabelText('Total load (kg)') as HTMLInputElement
     const reps = screen.getByLabelText('Reps / 8') as HTMLInputElement
     expect(weight.getAttribute('inputmode')).toBe('decimal')
     expect(reps.getAttribute('inputmode')).toBe('numeric')
@@ -569,7 +586,7 @@ describe('Training studio', () => {
     expect(payload.rir).toBe(2)
     expect(api.mock.calls.filter(([path]) => path === '/api/sessions/session-1/performance')).toHaveLength(1)
     expect(screen.getByRole('button', { name: /Pause rest timer/ })).toBeTruthy()
-    expect((screen.getByLabelText('Weight (kg)') as HTMLInputElement).value).toBe('65')
+    expect((screen.getByLabelText('Total load (kg)') as HTMLInputElement).value).toBe('65')
   })
 
   it('shows previous performance at the exact rep count and only plots matching history', async () => {
@@ -577,23 +594,23 @@ describe('Training studio', () => {
     performanceData = {
       sessionId: 'session-1',
       exercises: [{
-        workoutExerciseId: 'slot-1', exerciseId: 'cable', name: 'Cable incline press', kind: 'strength',
+        workoutExerciseId: 'slot-1', exerciseId: 'cable', name: 'Cable incline press', kind: 'strength', weightBasis: 'total',
         sessions: [
-          { date: '2026-11-25', sets: [{ weightKg: 100, reps: 1, durationSeconds: null }, { weightKg: 62, reps: 8, durationSeconds: null }] },
-          { date: '2026-11-18', sets: [{ weightKg: 70, reps: 8, durationSeconds: null }] },
+          { date: '2026-11-25', sets: [{ weightKg: 100, reps: 1, weightBasis: 'total', durationSeconds: null }, { weightKg: 62, reps: 8, weightBasis: 'total', durationSeconds: null }] },
+          { date: '2026-11-18', sets: [{ weightKg: 70, reps: 8, weightBasis: 'total', durationSeconds: null }] },
         ],
-        bestByReps: [{ reps: 1, weightKg: 100 }, { reps: 8, weightKg: 70 }],
+        bestByReps: [{ reps: 1, weightKg: 100, weightBasis: 'total' }, { reps: 8, weightKg: 70, weightBasis: 'total' }],
       }],
     }
     await openApp()
-    await screen.findByText(/Last: 62 kg × 8/)
+    await screen.findByText(/Last \(total load\): 62 kg × 8/)
     expect(screen.getByText(/Best @8: 70 kg/)).toBeTruthy()
     fireEvent.click(screen.getByText('Show 8-rep trend'))
-    const points = screen.getAllByRole('button', { name: /kilograms by 8 reps/ })
+    const points = screen.getAllByRole('button', { name: /kilograms.*by 8 reps/ })
     expect(points).toHaveLength(2)
-    expect(screen.queryByRole('button', { name: /100 kilograms by 1 reps/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /100 kilograms.*by 1 reps/ })).toBeNull()
     fireEvent.click(points[0])
-    expect(screen.getByText(/70 kg × 8 reps/)).toBeTruthy()
+    expect(screen.getByText(/70 kg \(total load\) × 8 reps/)).toBeTruthy()
   })
 
   it('labels a different-rep fallback and keeps the rep-matched best separate', async () => {
@@ -601,16 +618,16 @@ describe('Training studio', () => {
     performanceData = {
       sessionId: 'session-1',
       exercises: [{
-        workoutExerciseId: 'slot-1', exerciseId: 'cable', name: 'Cable incline press', kind: 'strength',
+        workoutExerciseId: 'slot-1', exerciseId: 'cable', name: 'Cable incline press', kind: 'strength', weightBasis: 'total',
         sessions: [
-          { date: '2026-11-25', sets: [{ weightKg: 100, reps: 1, durationSeconds: null }] },
-          { date: '2026-11-18', sets: [{ weightKg: 70, reps: 8, durationSeconds: null }] },
+          { date: '2026-11-25', sets: [{ weightKg: 100, reps: 1, weightBasis: 'total', durationSeconds: null }] },
+          { date: '2026-11-18', sets: [{ weightKg: 70, reps: 8, weightBasis: 'total', durationSeconds: null }] },
         ],
-        bestByReps: [{ reps: 1, weightKg: 100 }, { reps: 8, weightKg: 70 }],
+        bestByReps: [{ reps: 1, weightKg: 100, weightBasis: 'total' }, { reps: 8, weightKg: 70, weightBasis: 'total' }],
       }],
     }
     await openApp()
-    await screen.findByText(/Last: 100 kg × 1 \(different reps\)/)
+    await screen.findByText(/Last \(total load\): 100 kg × 1 \(different reps\)/)
     expect(screen.getByText(/Best @8: 70 kg/)).toBeTruthy()
   })
 
@@ -618,7 +635,7 @@ describe('Training studio', () => {
     active = structuredClone(session)
     performanceData = {
       sessionId: 'session-1',
-      exercises: [{ workoutExerciseId: 'slot-1', exerciseId: 'cable', name: 'Cable incline press', kind: 'strength', sessions: [], bestByReps: [] }],
+      exercises: [{ workoutExerciseId: 'slot-1', exerciseId: 'cable', name: 'Cable incline press', kind: 'strength', weightBasis: 'total', sessions: [], bestByReps: [] }],
     }
     await openApp()
     await screen.findByText('No previous sets recorded')
@@ -634,21 +651,21 @@ describe('Training studio', () => {
       name: 'Stationary bike',
       exerciseId: 'bike',
       kind: 'cardio',
-      options: [{ id: 'bike-option', exerciseId: 'bike', name: 'Stationary bike', kind: 'cardio', oneRepMaxKg: null }],
+      options: [{ id: 'bike-option', exerciseId: 'bike', name: 'Stationary bike', kind: 'cardio', weightBasis: 'total', oneRepMaxKg: null, oneRepMaxWeightBasis: 'total' }],
       sets: [{ ...set, targetDurationSeconds: 600 }],
     }
     performanceData = {
       sessionId: 'session-1',
       exercises: [{
-        workoutExerciseId: 'slot-1', exerciseId: 'bike', name: 'Stationary bike', kind: 'cardio',
-        sessions: [{ date: '2026-11-25', sets: [{ weightKg: null, reps: null, durationSeconds: 600 }] }],
+        workoutExerciseId: 'slot-1', exerciseId: 'bike', name: 'Stationary bike', kind: 'cardio', weightBasis: 'total',
+        sessions: [{ date: '2026-11-25', sets: [{ weightKg: null, reps: null, weightBasis: 'total', durationSeconds: 600 }] }],
         bestByReps: [],
       }],
     }
     await openApp()
     await screen.findByText('Last: 1 interval · 10:00')
     expect(screen.queryByText(/Show .* trend/)).toBeNull()
-    expect(screen.queryByLabelText('Weight (kg)')).toBeNull()
+    expect(screen.queryByLabelText('Total load (kg)')).toBeNull()
     expect(screen.queryByLabelText('Reps / 8')).toBeNull()
   })
 
@@ -803,7 +820,7 @@ describe('Training studio', () => {
     fireEvent.click(within(creationDialog).getByRole('button', { name: 'Save exercise' }))
     await screen.findByRole('heading', { name: 'Cable fly' })
     expect(screen.getByRole('button', { name: /Pause rest timer/ })).toBeTruthy()
-    fireEvent.change(screen.getAllByLabelText('Weight (kg)')[0], {
+    fireEvent.change(screen.getAllByLabelText('Total load (kg)')[0], {
       target: { value: '60' },
     })
     fireEvent.change(screen.getAllByLabelText('Reps / 8')[0], {
@@ -870,17 +887,17 @@ describe('Training studio', () => {
     navigate('History')
     fireEvent.click(screen.getByText('Upper body A'))
     fireEvent.click(screen.getByRole('button', { name: 'Edit workout' }))
-    fireEvent.change(screen.getByLabelText('Workout date'), { target: { value: '2026-11-30' } })
-    fireEvent.change(screen.getByLabelText('Exercise', { selector: 'select' }), { target: { value: 'row' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Add exercise' }))
     const dialog = screen.getByRole('dialog', { name: 'Edit historical workout' })
-    const missedExerciseHeading = await within(dialog).findByRole('heading', { name: 'Chest-supported row', level: 3 })
+    fireEvent.change(within(dialog).getByLabelText('Workout date'), { target: { value: '2026-11-30' } })
+    fireEvent.change(within(dialog).getByLabelText('Exercise', { selector: 'select' }), { target: { value: 'row' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Add exercise' }))
+    const missedExerciseHeading = await within(dialog).findByRole('heading', { name: /Chest-supported row/, level: 3 })
     const missedExerciseSection = missedExerciseHeading.closest('section')!
-    fireEvent.change(within(missedExerciseSection).getAllByLabelText('Weight (kg)')[0], { target: { value: '15' } })
+    fireEvent.change(within(missedExerciseSection).getAllByLabelText('Total load (kg)')[0], { target: { value: '15' } })
     fireEvent.change(within(missedExerciseSection).getAllByLabelText('Reps / 8')[0], { target: { value: '12' } })
     fireEvent.click(within(missedExerciseSection).getAllByRole('button', { name: 'Complete' })[0])
     await waitFor(() => expect(historyData[0].exercises[1].sets[0]).toMatchObject({ weightKg: 15, reps: 12, completed: true }))
-    const originalExerciseHeading = within(dialog).getByRole('heading', { name: 'Cable incline press', level: 3 })
+    const originalExerciseHeading = within(dialog).getByRole('heading', { name: /Cable incline press/, level: 3 })
     fireEvent.change(within(originalExerciseHeading.closest('section')!).getByLabelText('Correct exercise'), { target: { value: 'machine' } })
     await waitFor(() => expect(historyData[0].exercises[0].exerciseId).toBe('machine'))
     expect(historyData[0].exercises[0].sets[0].completed).toBe(true)
