@@ -38,6 +38,7 @@ public sealed record ExerciseTrend(
     Guid? ExerciseId,
     string Name,
     string Kind,
+    string WeightBasis,
     IReadOnlyList<ExerciseObservation> Observations);
 
 public sealed record ExerciseObservation(
@@ -120,9 +121,10 @@ public static class TrainingReviewAnalysis
             .SelectMany(exercise => exercise.Sets.Where(set => set.Completed).Select(set => new { Exercise = exercise, Set = set }))
             .ToList();
         var liftingSets = sets.Where(x => x.Exercise.Kind != "cardio").ToList();
-        var tonnageComplete = liftingSets.All(x => EffectiveLoad(x.Exercise.Kind, x.Set).HasValue && x.Set.Reps.HasValue);
+        var tonnageComplete = liftingSets.All(x => EffectiveLoad(x.Exercise.Kind, x.Set).HasValue && x.Set.Reps.HasValue &&
+            ExerciseWeightBasis.HasComparableFullLoad(x.Exercise.Kind, x.Set));
         decimal? tonnage = liftingSets.Count > 0 && tonnageComplete
-            ? liftingSets.Sum(x => EffectiveLoad(x.Exercise.Kind, x.Set)!.Value * x.Set.Reps!.Value)
+            ? liftingSets.Sum(x => ExerciseWeightBasis.TonnageLoad(x.Exercise.Kind, x.Set)!.Value * x.Set.Reps!.Value)
             : null;
         var efforts = sets.Select(x => Effort(x.Set)).Where(x => x.HasValue).Select(x => x!.Value).ToList();
         var ratings = sessions.Where(x => x.Rating.HasValue).Select(x => (decimal)x.Rating!.Value).ToList();
@@ -150,31 +152,33 @@ public static class TrainingReviewAnalysis
             .Where(session => session.EffectiveDate >= from && session.EffectiveDate < to)
             .SelectMany(session => session.Exercises
                 .Where(exercise => exercise.Sets.Any(set => set.Completed))
-                .Select(exercise => new { Session = session, Exercise = exercise }))
-            .GroupBy(row => VariationKey(row.Exercise));
+                .SelectMany(exercise => exercise.Sets.Where(set => set.Completed).GroupBy(set => set.WeightBasis)
+                    .Select(basisGroup => new { Session = session, Exercise = exercise, WeightBasis = basisGroup.Key, Sets = basisGroup.ToList() })))
+            .GroupBy(row => VariationKey(row.Exercise, row.WeightBasis));
 
         return rows.Select(group =>
         {
             var observations = group
                 .GroupBy(row => row.Session.Id)
-                .Select(sessionRows => Observation(sessionRows.First().Session, sessionRows.Select(x => x.Exercise).ToList()))
+                .Select(sessionRows => Observation(sessionRows.First().Session,
+                    sessionRows.SelectMany(row => row.Sets.Select(set => (row.Exercise, Set: set))).ToList()))
                 .OrderBy(x => x.Date)
                 .TakeLast(8)
                 .ToList();
             var first = group.OrderByDescending(row => row.Session.EffectiveDate).First().Exercise;
-            return new ExerciseTrend(VariationKey(first), first.ExerciseDefinitionId, first.Name, first.Kind, observations);
+            var weightBasis = group.First().WeightBasis;
+            return new ExerciseTrend(VariationKey(first, weightBasis), first.ExerciseDefinitionId,
+                first.Name, first.Kind, weightBasis, observations);
         })
         .OrderByDescending(x => x.Observations.LastOrDefault()?.Date)
         .ThenBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
         .ToList();
     }
 
-    private static ExerciseObservation Observation(WorkoutSession session, IReadOnlyCollection<WorkoutExercise> exercises)
+    private static ExerciseObservation Observation(
+        WorkoutSession session,
+        IReadOnlyCollection<(WorkoutExercise Exercise, WorkoutSet Set)> sets)
     {
-        var sets = exercises.SelectMany(exercise => exercise.Sets
-            .Where(set => set.Completed)
-            .Select(set => new { Exercise = exercise, Set = set }))
-            .ToList();
         var loadedSets = sets.Select(row => new
             {
                 Load = EffectiveLoad(row.Exercise.Kind, row.Set),
@@ -184,10 +188,11 @@ public static class TrainingReviewAnalysis
             .OrderByDescending(x => x.Load)
             .ThenByDescending(x => x.Reps)
             .ToList();
-        var allLoadsAndReps = sets.All(x => EffectiveLoad(x.Exercise.Kind, x.Set).HasValue && x.Set.Reps.HasValue);
+        var allLoadsAndReps = sets.All(x => EffectiveLoad(x.Exercise.Kind, x.Set).HasValue && x.Set.Reps.HasValue &&
+            ExerciseWeightBasis.HasComparableFullLoad(x.Exercise.Kind, x.Set));
         var isCardio = sets.All(x => x.Exercise.Kind == "cardio");
         var volume = sets.Count > 0 && !isCardio && allLoadsAndReps
-            ? sets.Sum(x => EffectiveLoad(x.Exercise.Kind, x.Set)!.Value * x.Set.Reps!.Value)
+            ? sets.Sum(x => ExerciseWeightBasis.TonnageLoad(x.Exercise.Kind, x.Set)!.Value * x.Set.Reps!.Value)
             : (decimal?)null;
         var estimates = sets.Select(x => EstimateOneRepMax(x.Exercise.Kind, x.Set))
             .Where(x => x.HasValue).Select(x => x!.Value).ToList();
@@ -225,7 +230,7 @@ public static class TrainingReviewAnalysis
                 if (IsRepeatedPerformance(recent))
                 {
                     var dates = recent.Select(x => x.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)).ToList();
-                    var performance = recent.Select(PerformanceLabel).ToList();
+                    var performance = recent.Select(point => PerformanceLabel(point, trend)).ToList();
                     signals.Add(new TrainingSignal(
                         $"repeat-{trend.VariationKey}",
                         "repeated_performance",
@@ -266,7 +271,7 @@ public static class TrainingReviewAnalysis
                     trend.ExerciseId,
                     trend.Name,
                     "The same work felt harder",
-                    $"At {risingEffort.Later.LoadKg:0.#} kg for {risingEffort.Later.Reps} reps, recorded effort rose by {risingEffort.Later.Rpe - risingEffort.Earlier.Rpe:0.#} RPE points.",
+                    $"At {risingEffort.Later.LoadKg:0.#} kg {BasisLabel(trend)} for {risingEffort.Later.Reps} reps, recorded effort rose by {risingEffort.Later.Rpe - risingEffort.Earlier.Rpe:0.#} RPE points.",
                     [
                         $"{risingEffort.Earlier.Date:yyyy-MM-dd}: RPE {risingEffort.Earlier.Rpe:0.#}",
                         $"{risingEffort.Later.Date:yyyy-MM-dd}: RPE {risingEffort.Later.Rpe:0.#}"
@@ -289,11 +294,15 @@ public static class TrainingReviewAnalysis
             recent.Select(x => (x.BestLoadKg, x.BestSetReps)).Distinct().Count() == 1;
     }
 
-    private static string PerformanceLabel(ExerciseObservation point) => point.EstimatedOneRmKg.HasValue
-        ? $"estimated 1RM {point.EstimatedOneRmKg.Value:0.#} kg"
+    private static string PerformanceLabel(ExerciseObservation point, ExerciseTrend trend) => point.EstimatedOneRmKg.HasValue
+        ? $"estimated 1RM {point.EstimatedOneRmKg.Value:0.#} kg {BasisLabel(trend)}"
         : point.BestLoadKg.HasValue && point.BestSetReps.HasValue
-            ? $"{point.BestLoadKg.Value:0.#} kg × {point.BestSetReps.Value} reps"
+            ? $"{point.BestLoadKg.Value:0.#} kg {BasisLabel(trend)} × {point.BestSetReps.Value} reps"
             : "performance not comparable";
+
+    private static string BasisLabel(ExerciseTrend trend) => trend.Kind == "strength"
+        ? $"({ExerciseWeightBasis.Label(trend.WeightBasis)})"
+        : "";
 
     private static List<MovementMixItem> BuildMovementMix(IReadOnlyCollection<WorkoutSession> sessions)
     {
@@ -310,9 +319,8 @@ public static class TrainingReviewAnalysis
             total > 0 ? Math.Round(x.Sets * 100m / total, 1) : 0m)).ToList();
     }
 
-    private static string VariationKey(WorkoutExercise exercise) => exercise.ExerciseDefinitionId.HasValue
-        ? $"id:{exercise.ExerciseDefinitionId.Value:D}"
-        : $"name:{exercise.Name.Trim().ToUpperInvariant()}";
+    private static string VariationKey(WorkoutExercise exercise, string weightBasis) =>
+        $"{(exercise.ExerciseDefinitionId.HasValue ? $"id:{exercise.ExerciseDefinitionId.Value:D}" : $"name:{exercise.Name.Trim().ToUpperInvariant()}")}:basis:{weightBasis}";
 
     private static decimal? Average(IReadOnlyCollection<decimal> values) =>
         values.Count > 0 ? Math.Round(values.Average(), 1) : null;

@@ -32,7 +32,10 @@ public sealed class LiftDbContext(DbContextOptions<LiftDbContext> options) : Ide
             entity.Property(x => x.Name).HasMaxLength(100);
             entity.Property(x => x.NormalizedName).HasMaxLength(100);
             entity.Property(x => x.Kind).HasMaxLength(20);
-            entity.Property(x => x.OneRepMaxKg).HasPrecision(7, 2);
+            entity.Property(x => x.WeightBasis).HasMaxLength(20).IsRequired().HasDefaultValue(ExerciseWeightBasis.Total);
+            entity.Property(x => x.OneRepMaxWeightBasis).HasMaxLength(20).IsRequired().HasDefaultValue(ExerciseWeightBasis.Total);
+            entity.Property(x => x.WeightBasisVersion).IsConcurrencyToken().HasDefaultValue(1);
+            entity.Property(x => x.OneRepMaxKg).HasPrecision(8, 3);
             entity.HasOne<IdentityUser>().WithMany().HasForeignKey(x => x.OwnerId).OnDelete(DeleteBehavior.Cascade);
         });
         modelBuilder.Entity<BodyweightEntry>(entity =>
@@ -81,7 +84,8 @@ public sealed class LiftDbContext(DbContextOptions<LiftDbContext> options) : Ide
             entity.Property(x => x.Kind).HasMaxLength(20);
             entity.Property(x => x.Section).HasMaxLength(20);
             entity.Property(x => x.TargetTempo).HasMaxLength(20);
-            entity.Property(x => x.OneRepMaxKg).HasPrecision(7, 2);
+            entity.Property(x => x.OneRepMaxKg).HasPrecision(8, 3);
+            entity.Property(x => x.OneRepMaxWeightBasis).HasMaxLength(20).IsRequired().HasDefaultValue(ExerciseWeightBasis.Total);
             entity.Property(x => x.TargetResistanceLevel).HasPrecision(7, 2);
             entity.Property(x => x.TargetRpm).HasPrecision(7, 2);
             entity.HasIndex(x => new { x.SessionId, x.Order });
@@ -94,13 +98,15 @@ public sealed class LiftDbContext(DbContextOptions<LiftDbContext> options) : Ide
         {
             entity.Property(x => x.Name).HasMaxLength(100);
             entity.Property(x => x.Kind).HasMaxLength(20);
-            entity.Property(x => x.OneRepMaxKg).HasPrecision(7, 2);
+            entity.Property(x => x.OneRepMaxKg).HasPrecision(8, 3);
+            entity.Property(x => x.OneRepMaxWeightBasis).HasMaxLength(20).IsRequired().HasDefaultValue(ExerciseWeightBasis.Total);
             entity.HasIndex(x => new { x.WorkoutExerciseId, x.Order }).IsUnique();
             entity.HasOne(x => x.ExerciseDefinition).WithMany().HasForeignKey(x => x.ExerciseDefinitionId).OnDelete(DeleteBehavior.SetNull);
         });
         modelBuilder.Entity<WorkoutSet>(entity =>
         {
-            entity.Property(x => x.WeightKg).HasPrecision(7, 2);
+            entity.Property(x => x.WeightKg).HasPrecision(8, 3);
+            entity.Property(x => x.WeightBasis).HasMaxLength(20).IsRequired().HasDefaultValue(ExerciseWeightBasis.Total);
             entity.Property(x => x.BodyMassKg).HasPrecision(7, 2);
             entity.Property(x => x.Rpe).HasPrecision(3, 1);
             entity.Property(x => x.Rir).HasPrecision(3, 1);
@@ -172,6 +178,9 @@ public sealed class ExerciseDefinition
     public required string Name { get; set; }
     public required string NormalizedName { get; set; }
     public string Kind { get; set; } = "strength";
+    public string WeightBasis { get; set; } = ExerciseWeightBasis.Total;
+    public string OneRepMaxWeightBasis { get; set; } = ExerciseWeightBasis.Total;
+    public int WeightBasisVersion { get; set; } = 1;
     public decimal? OneRepMaxKg { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }
@@ -257,6 +266,7 @@ public sealed class WorkoutExercise
     public required string Name { get; set; }
     public string Kind { get; set; } = "strength";
     public decimal? OneRepMaxKg { get; set; }
+    public string OneRepMaxWeightBasis { get; set; } = ExerciseWeightBasis.Total;
     public string Section { get; set; } = "work";
     public string? TargetTempo { get; set; }
     public int? TargetHeartRateMin { get; set; }
@@ -277,6 +287,7 @@ public sealed class WorkoutExerciseOption
     public required string Name { get; set; }
     public string Kind { get; set; } = "strength";
     public decimal? OneRepMaxKg { get; set; }
+    public string OneRepMaxWeightBasis { get; set; } = ExerciseWeightBasis.Total;
     public ExerciseDefinition? ExerciseDefinition { get; set; }
 }
 
@@ -288,6 +299,7 @@ public sealed class WorkoutSet
     public int TargetReps { get; set; }
     public int? TargetDurationSeconds { get; set; }
     public decimal? WeightKg { get; set; }
+    public string WeightBasis { get; set; } = ExerciseWeightBasis.Total;
     public decimal? BodyMassKg { get; set; }
     public int? Reps { get; set; }
     public decimal? Rpe { get; set; }
