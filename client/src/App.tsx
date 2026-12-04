@@ -328,9 +328,13 @@ function App() {
     workoutExerciseId: string,
     exerciseId: string,
   ) {
-    await updateSessionMovement(sessionId, {
-      slotId: workoutExerciseId,
-      exerciseId,
+    await run(async () => {
+      const updated = await request<WorkoutSession>(
+        `/api/sessions/${sessionId}/exercises/${workoutExerciseId}/choice`,
+        { method: 'PUT', body: json({ exerciseId }) },
+      )
+      if (active?.id === sessionId) setActive(updated)
+      else await loadData()
     })
   }
 
