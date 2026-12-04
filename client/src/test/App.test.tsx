@@ -11,6 +11,7 @@ import App from '../App'
 import {
   request,
   type ExerciseDefinition,
+  type ExerciseProgress,
   type Routine,
   type Stats,
   type TrainingBlock,
@@ -177,6 +178,31 @@ const stats: Stats = {
 }
 const reviewSessionId = '11111111-1111-4111-8111-111111111111'
 const localIsoDate = (value: Date) => `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`
+function makeExerciseProgress(): ExerciseProgress {
+  const day = (offset: number) => {
+    const value = new Date()
+    value.setDate(value.getDate() - offset)
+    return localIsoDate(value)
+  }
+  const point = (offset: number, sets: { reps: number; weightKg: number }[]) => ({
+    date: day(offset), weightBasis: 'total' as const, bestLoadKg: Math.max(...sets.map(item => item.weightKg)),
+    totalReps: sets.reduce((sum, item) => sum + item.reps, 0), estimatedOneRmKg: null, volumeKg: null,
+    volumeComplete: true, sets: sets.map(item => ({ ...item, weightBasis: 'total' as const })),
+  })
+  return {
+    exerciseId: 'cable', name: 'Cable incline press', weightBasis: 'total',
+    points: [
+      point(20, [{ reps: 8, weightKg: 60 }, { reps: 1, weightKg: 90 }]),
+      point(10, [{ reps: 8, weightKg: 62.5 }]),
+      point(2, [{ reps: 8, weightKg: 65 }, { reps: 1, weightKg: 100 }]),
+    ],
+    history: [
+      point(20, [{ reps: 8, weightKg: 60 }, { reps: 1, weightKg: 90 }]),
+      point(10, [{ reps: 8, weightKg: 62.5 }]),
+      point(2, [{ reps: 8, weightKg: 65 }, { reps: 1, weightKg: 100 }]),
+    ].map(({ date, sets }) => ({ date, sets })),
+  }
+}
 function initialReviewRange() {
   const end = new Date()
   const start = new Date(end.getFullYear(), end.getMonth(), end.getDate())
@@ -205,6 +231,7 @@ let createdExercise: (typeof exercises)[number] | null
 let failExerciseSave: boolean
 let workoutSettings: WorkoutLoggingSettings
 let performanceData: WorkoutPerformance
+let progressData: ExerciseProgress
 let trainingBlocks: TrainingBlock[]
 
 function makeSavedReview(startDate: string, endDate: string, messages: ReviewConversationData['messages'] = []): ReviewConversationData {
@@ -223,6 +250,7 @@ beforeEach(() => {
   failExerciseSave = false
   workoutSettings = { showRpe: true, showRir: true }
   performanceData = { sessionId: 'session-1', exercises: [] }
+  progressData = makeExerciseProgress()
   trainingBlocks = []
   savedReview = null
   savedReviewList = []
@@ -235,6 +263,11 @@ beforeEach(() => {
       return workoutSettings
     }
     if (path === '/api/sessions/session-1/performance') return performanceData
+    if (path.match(/^\/api\/exercises\/[^/]+\/progress$/)) {
+      const id = path.split('/')[3]
+      const exercise = exercises.find(item => item.id === id)
+      return { ...progressData, exerciseId: id, name: exercise?.name ?? progressData.name }
+    }
     if (path === '/api/routines' && options?.method === 'POST') {
       savedRoutine = routine
       return routine
@@ -669,13 +702,18 @@ describe('Training studio', () => {
     expect(screen.queryByLabelText('Reps / 8')).toBeNull()
   })
 
-  it('loads a factual seven-day Review snapshot without calling the model', async () => {
+  it('opens Review on a compact factual snapshot without calling the model', async () => {
     await openApp()
     navigate('Training review')
-    await screen.findByRole('heading', { name: 'Training review chat' })
-    expect(screen.getByRole('heading', { name: 'A quick snapshot' })).toBeTruthy()
-    expect(screen.getByText(/Logged replacement/)).toBeTruthy()
-    expect(screen.getByText(/limited set of computed totals/i)).toBeTruthy()
+    await screen.findByRole('heading', { name: 'How did training go?' })
+    expect(screen.getByRole('heading', { name: 'Plan and logged activity' })).toBeTruthy()
+    const summary = screen.getByLabelText('Weekly training summary')
+    expect(summary.textContent).toMatch(/1\s*completed session/i)
+    expect(summary.textContent).toMatch(/1\s*swap recorded/i)
+    expect(summary.textContent).toMatch(/0\s*explicit skips/i)
+    expect(screen.getByText('Suggested questions').closest('[hidden]')).toBeTruthy()
+    expect(screen.queryByLabelText('Ask about your training records')).toBeNull()
+    expect(screen.queryByRole('combobox', { name: 'Saved conversations' })).toBeNull()
     const call = api.mock.calls.find(([path]) => path.startsWith('/api/review/snapshot?'))
     expect(call).toBeTruthy()
     const query = new URLSearchParams(call![0].split('?')[1])
@@ -683,18 +721,28 @@ describe('Training studio', () => {
     expect(query.get('endDate')).toBe(initialReviewRange().endDate)
     expect(api.mock.calls.some(([path]) => path.endsWith('/messages'))).toBe(false)
     expect(reviewModelCalls).toBe(0)
+
+    fireEvent.click(screen.getByText('See session details'))
+    expect(screen.getByText(/Logged replacement/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Ask about this week' }))
+    expect(screen.getByLabelText('Ask about your training records')).toBeTruthy()
+    fireEvent.click(screen.getByText('How chat uses your data'))
+    expect(screen.getByText(/limited set of computed totals/i)).toBeTruthy()
+    expect(reviewModelCalls).toBe(0)
   })
 
   it('updates the visible date range and calls AI only after a focused starter is sent', async () => {
     await openApp()
     navigate('Training review')
-    await screen.findByRole('heading', { name: 'Training review chat' })
+    await screen.findByRole('heading', { name: 'Plan and logged activity' })
+    fireEvent.click(screen.getByRole('button', { name: 'Change dates' }))
     fireEvent.change(screen.getByLabelText('Review start date'), { target: { value: '2026-11-30' } })
     fireEvent.change(screen.getByLabelText('Review end date'), { target: { value: '2026-12-02' } })
     fireEvent.click(screen.getByRole('button', { name: 'Update range' }))
     await waitFor(() => expect(screen.getAllByText('Nov 30, 2026 – Dec 2, 2026').length).toBeGreaterThan(0))
     expect(api.mock.calls.some(([path]) => path.startsWith('/api/review/snapshot?startDate=2026-11-30&endDate=2026-12-02'))).toBe(true)
 
+    fireEvent.click(screen.getByRole('button', { name: /Saved reviews & prompts/ }))
     fireEvent.click(screen.getByRole('button', { name: 'How did I do against my plan?' }))
     await screen.findByText('Your records show one completed session. [E1]')
     expect(reviewModelCalls).toBe(1)
@@ -712,15 +760,51 @@ describe('Training studio', () => {
     try {
       await openApp()
       navigate('Training review')
-      await screen.findByRole('heading', { name: 'Training review chat' })
-      fireEvent.change(screen.getByRole('combobox', { name: 'Saved reviews' }), { target: { value: savedReview!.conversation.id } })
+      await screen.findByRole('heading', { name: 'Plan and logged activity' })
+      fireEvent.click(screen.getByRole('button', { name: /Saved reviews & prompts/ }))
+      fireEvent.change(screen.getByRole('combobox', { name: 'Saved conversations' }), { target: { value: savedReview!.conversation.id } })
       await screen.findByText('One completed workout is in this range.')
       expect(screen.getAllByText('Nov 24, 2026 – Nov 30, 2026').length).toBeGreaterThan(0)
+      expect(screen.getByLabelText('Ask about your training records')).toBeTruthy()
+      fireEvent.click(screen.getByRole('button', { name: /Saved reviews & prompts/ }))
       fireEvent.click(screen.getByRole('button', { name: 'Delete saved review' }))
       await waitFor(() => expect(api.mock.calls.some(([path, options]) => path.endsWith('/review-1111') && options?.method === 'DELETE')).toBe(true))
     } finally {
       confirm.mockRestore()
     }
+  })
+
+  it('shows one basis-aware strength chart with only same-rep comparisons', async () => {
+    await openApp()
+    navigate('Progress')
+    await screen.findByRole('heading', { name: 'Am I getting stronger?' })
+    await screen.findByRole('img', { name: /Cable incline press, best load at 8 reps, total load, 12 weeks/ })
+    expect(screen.getByText(/Latest 65 kg × 8 .* \+2\.5 kg vs .* at the same reps/)).toBeTruthy()
+    expect(screen.getByText('Completed set history').closest('details')?.open).toBe(false)
+    expect(screen.queryByText('Completed workouts')).toBeNull()
+    expect(api.mock.calls.filter(([path]) => path === '/api/exercises/cable/progress')).toHaveLength(1)
+
+    fireEvent.change(screen.getByLabelText('Chart date range'), { target: { value: '4w' } })
+    expect(api.mock.calls.filter(([path]) => path === '/api/exercises/cable/progress')).toHaveLength(1)
+    fireEvent.click(screen.getByText(/See details/))
+    expect(screen.getByText('Completed set history')).toBeTruthy()
+    expect(screen.getByText(/60 kg · total load × 8 reps/)).toBeTruthy()
+  })
+
+  it('keeps sparse strength history factual and shows a lightweight empty state', async () => {
+    progressData = { ...progressData, points: [progressData.points[0]] }
+    const app = await openApp()
+    navigate('Progress')
+    await screen.findByRole('img', { name: /Cable incline press, best load at 8 reps/ })
+    expect(screen.getByText(/there is no earlier same-rep comparison in this range/i)).toBeTruthy()
+    expect(screen.queryByText(/vs .* at the same reps/)).toBeNull()
+
+    app.unmount()
+    progressData = { ...progressData, points: [], history: [] }
+    await openApp()
+    navigate('Progress')
+    await screen.findByText('No completed Cable incline press sets are in this date range.')
+    expect(screen.queryByRole('img', { name: /Cable incline press, best load/ })).toBeNull()
   })
 
   it('combines exercise search and type filters and can clear an empty result', async () => {

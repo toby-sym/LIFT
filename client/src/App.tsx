@@ -27,7 +27,6 @@ import { Dashboard } from './components/Dashboard'
 import {
   ActivityCalendar,
   Brand,
-  CountUp,
   Icon,
   Modal,
 } from './components/Studio'
@@ -1913,34 +1912,11 @@ function ProgressPage({
   }
 
   return (
-    <div className="space-y-5">
-      <div className="grid gap-4 sm:grid-cols-3">
-        <div className="card metric-card">
-          <p className="eyebrow">Completed workouts</p>
-          <p className="metric-value">
-            <CountUp value={stats.workouts} />
-          </p>
-          <p className="metric-caption">All time</p>
-        </div>
-        <div className="card metric-card">
-          <p className="eyebrow">Work sets</p>
-          <p className="metric-value">
-            <CountUp value={stats.weeklySets} />
-          </p>
-          <p className="metric-caption">This week</p>
-        </div>
-        <div className="card metric-card">
-          <p className="eyebrow">Best session tonnage</p>
-          <p className="metric-value">
-            {stats.sessionTonnageRecordKg == null
-              ? '—'
-              : stats.sessionTonnageRecordKg.toLocaleString(undefined, {
-                  maximumFractionDigits: 1,
-                })}
-          </p>
-          <p className="metric-caption">kg · complete load data</p>
-        </div>
-      </div>
+    <div className="space-y-4">
+      <ExerciseProgressPanel exercises={exercises} stats={stats} history={history} />
+      <details className="card p-5 md:p-6">
+        <summary className="cursor-pointer text-base font-bold">Bodyweight tracking</summary>
+        <div className="mt-4 space-y-5">
       <section className="card p-5 md:p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
@@ -2122,273 +2098,225 @@ function ProgressPage({
           )}
         </section>
       </div>
-      <div className="card p-5 md:p-6">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <p className="eyebrow">Personal records</p>
-            <h2 className="mt-2 text-xl font-black">Best sets by exercise</h2>
-          </div>
-          <span className="text-xs text-muted">
-            updated from completed workouts
-          </span>
         </div>
-        {stats.personalRecords.length ? (
-          <div className="mt-4 divide-y divide-line">
-            {stats.personalRecords.map((record) => (
-              <div
-                className="grid gap-2 py-4 sm:grid-cols-[minmax(0,1fr)_2fr] sm:items-center"
-                key={`${record.exerciseId ?? record.exercise}:${record.weightBasis}`}
-              >
-                <p className="font-bold">{record.exercise}</p>
-                <div className="flex flex-wrap gap-2 text-xs">
-                  {record.weightBasis && <span className="rounded-lg bg-paper px-2.5 py-1.5">
-                    {weightBasisLabel(record.weightBasis)}
-                  </span>}
-                  {record.heaviestSetKg != null && (
-                    <span className="rounded-lg bg-paper px-2.5 py-1.5">
-                      Heaviest {record.heaviestSetKg} kg
-                    </span>
-                  )}
-                  {record.mostReps != null && (
-                    <span className="rounded-lg bg-paper px-2.5 py-1.5">
-                      Most reps {record.mostReps} at {record.mostRepsAtKg} kg
-                    </span>
-                  )}
-                  {record.estimatedOneRmKg != null && (
-                    <span className="rounded-lg bg-paper px-2.5 py-1.5">
-                      Estimated 1RM {record.estimatedOneRmKg} kg
-                    </span>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <p className="mt-4 text-sm leading-6 text-muted">
-            Your records will appear after you finish a workout with logged
-            sets.
-          </p>
-        )}
-      </div>
-      <ExerciseProgressPanel exercises={exercises} />
-      <SessionComparisonPanel history={history} />
+      </details>
     </div>
   )
 }
 
 function ExerciseProgressPanel({
   exercises,
+  stats,
+  history,
 }: {
   exercises: ExerciseDefinition[]
+  stats: Stats
+  history: WorkoutSession[]
 }) {
-  type Metric = 'load' | 'reps' | 'estimated' | 'volume'
-  const [selected, setSelected] = useState(exercises[0]?.id ?? '')
+  type RangeKey = '4w' | '12w' | '6m' | 'all'
+  const strengthExercises = exercises.filter(exercise => exercise.kind === 'strength')
+  const [selected, setSelected] = useState(strengthExercises[0]?.id ?? '')
+  const [rangeKey, setRangeKey] = useState<RangeKey>('12w')
   const [progress, setProgress] = useState<ExerciseProgress | null>(null)
-  const [metric, setMetric] = useState<Metric>('load')
-  const [pending, setPending] = useState(exercises.length > 0)
+  const [pending, setPending] = useState(strengthExercises.length > 0)
   const [error, setError] = useState('')
+
   useEffect(() => {
     if (!selected) return
     let cancelled = false
     request<ExerciseProgress>(`/api/exercises/${selected}/progress`)
-      .then((value) => {
+      .then(value => {
         if (!cancelled) {
           setProgress(value)
           setError('')
         }
       })
-      .catch((cause) => {
-        if (!cancelled)
-          setError(
-            cause instanceof Error
-              ? cause.message
-              : 'Could not load exercise history.',
-          )
+      .catch(cause => {
+        if (!cancelled) setError(cause instanceof Error ? cause.message : 'Could not load exercise history.')
       })
       .finally(() => {
         if (!cancelled) setPending(false)
       })
-    return () => {
-      cancelled = true
-    }
+    return () => { cancelled = true }
   }, [selected])
 
-  const metrics: { id: Metric; label: string; unit: string }[] = [
-    { id: 'load', label: 'Best load', unit: 'kg' },
-    { id: 'reps', label: 'Total reps', unit: 'reps' },
-    { id: 'estimated', label: 'Estimated 1RM', unit: 'kg' },
-    { id: 'volume', label: 'Volume', unit: 'kg' },
-  ]
-  const activeMetric = metrics.find((item) => item.id === metric)!
-  const selectedExercise = exercises.find((exercise) => exercise.id === selected)
-  const values = (progress?.points ?? [])
-    .map((point, index) => ({
-      point,
-      index,
-      value:
-        metric === 'load'
-          ? point.bestLoadKg
-          : metric === 'reps'
-            ? point.totalReps
-            : metric === 'estimated'
-              ? point.estimatedOneRmKg
-              : point.volumeKg,
-    }))
-    .filter(
-      (item): item is typeof item & { value: number } => item.value != null,
-    )
-  const rawValues = values.map((item) => item.value)
-  const minimum = rawValues.length ? Math.min(...rawValues) : 0
-  const maximum = rawValues.length ? Math.max(...rawValues) : 0
-  const padding = Math.max(
-    (maximum - minimum) * 0.16,
-    metric === 'reps' ? 1 : 1,
+  const selectedExercise = strengthExercises.find(exercise => exercise.id === selected)
+  const basis = progress?.weightBasis ?? selectedExercise?.weightBasis ?? 'total'
+  const today = localDateInput()
+  const rangeDays: Record<Exclude<RangeKey, 'all'>, number> = { '4w': 28, '12w': 84, '6m': 182 }
+  const rangeStart = rangeKey === 'all' ? null : (() => {
+    const start = new Date(`${today}T12:00:00`)
+    start.setDate(start.getDate() - rangeDays[rangeKey] + 1)
+    return localDateInputFor(start)
+  })()
+  const toLocalDay = (value: string) => {
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T12:00:00`) : new Date(value)
+    return localDateInputFor(date)
+  }
+  const scoped = (progress?.points ?? [])
+    .map((point, index) => ({ point, index, day: toLocalDay(point.date) }))
+    .filter(item => (!rangeStart || item.day >= rangeStart) && item.day <= today)
+    .sort((a, b) => a.day.localeCompare(b.day) || a.index - b.index)
+  const scopedHistory = (progress?.history ?? [])
+    .map((entry, index) => ({ entry, index, day: toLocalDay(entry.date) }))
+    .filter(item => (!rangeStart || item.day >= rangeStart) && item.day <= today)
+    .sort((a, b) => a.day.localeCompare(b.day) || a.index - b.index)
+
+  const repSessions = new Map<number, { point: ExerciseProgress['points'][number]; index: number; day: string; weightKg: number }[]>()
+  for (const item of scoped) {
+    const bestAtRep = new Map<number, number>()
+    for (const set of item.point.sets ?? []) {
+      if (set.weightBasis !== basis || set.weightKg == null || set.reps == null || set.reps < 1) continue
+      bestAtRep.set(set.reps, Math.max(bestAtRep.get(set.reps) ?? Number.NEGATIVE_INFINITY, set.weightKg))
+    }
+    for (const [reps, weightKg] of bestAtRep) {
+      const rows = repSessions.get(reps) ?? []
+      rows.push({ ...item, weightKg })
+      repSessions.set(reps, rows)
+    }
+  }
+  const repOptions = [...repSessions.entries()].sort(([repsA, pointsA], [repsB, pointsB]) =>
+    pointsB.length - pointsA.length ||
+    pointsB.at(-1)!.day.localeCompare(pointsA.at(-1)!.day) ||
+    Math.abs(repsA - 8) - Math.abs(repsB - 8) ||
+    repsA - repsB,
   )
-  const low = Math.max(0, minimum - padding)
-  const high = maximum + padding
-  const chartPoints = values.map((item) => ({
+  const benchmarkReps = repOptions[0]?.[0] ?? null
+  const benchmarkRows = benchmarkReps == null ? [] : (repSessions.get(benchmarkReps) ?? [])
+  const firstDay = rangeKey === 'all' ? benchmarkRows[0]?.day ?? scoped[0]?.day ?? today : rangeStart ?? today
+  const firstTime = new Date(`${firstDay}T12:00:00`).getTime()
+  const lastTime = new Date(`${today}T12:00:00`).getTime()
+  const loads = benchmarkRows.map(item => item.weightKg)
+  const low = loads.length ? Math.max(0, Math.min(...loads) - Math.max(1, (Math.max(...loads) - Math.min(...loads)) * 0.16)) : 0
+  const high = loads.length ? Math.max(...loads) + Math.max(1, (Math.max(...loads) - Math.min(...loads)) * 0.16) : 1
+  const chartPoints = benchmarkRows.map((item, index) => ({
     ...item,
-    x:
-      (progress?.points.length ?? 0) < 2
-        ? 400
-        : 32 + (item.index / ((progress?.points.length ?? 2) - 1)) * 736,
-    y: 180 - ((item.value - low) / (high - low)) * 145,
+    x: firstTime === lastTime ? 490 : 76 + ((new Date(`${item.day}T12:00:00`).getTime() - firstTime) / (lastTime - firstTime)) * 830,
+    y: 218 - ((item.weightKg - low) / (high - low)) * 170,
+    index,
   }))
-  const path = chartPoints
-    .map((point, index) => `${index === 0 ? 'M' : 'L'} ${point.x} ${point.y}`)
-    .join(' ')
+  const chartPath = chartPoints.map((point, index) => `${index === 0 ? 'M' : 'L'} ${point.x} ${point.y}`).join(' ')
+  const latest = benchmarkRows.at(-1)
+  const previous = benchmarkRows.at(-2)
+  const records = stats.personalRecords.filter(item => item.exerciseId === selected)
+  const rangeLabel = rangeKey === 'all' ? 'All available' : rangeKey === '6m' ? '6 months' : rangeKey === '4w' ? '4 weeks' : '12 weeks'
+  const formatKg = (value: number) => value.toLocaleString(undefined, { maximumFractionDigits: 3 })
+  const recentHistory = [...scopedHistory].reverse().filter(item => item.entry.sets.length > 0).slice(0, 8)
 
   return (
-    <section className="card p-5 md:p-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <p className="eyebrow">Exercise progress</p>
-          <h2 className="mt-2 text-xl font-black">
-            Training trend by movement
-          </h2>
-        </div>
-        <label className="w-full max-w-sm text-xs font-semibold text-muted">
-          Exercise
-          <select
-            className="field mt-1"
-            value={selected}
-            onChange={(event) => {
-              setSelected(event.target.value)
-              setPending(true)
-              setError('')
-            }}
-            disabled={!exercises.length}
-          >
-            {!exercises.length && <option value="">No exercises yet</option>}
-            {[...exercises]
-              .sort((a, b) => a.name.localeCompare(b.name))
-              .map((exercise) => (
-                <option value={exercise.id} key={exercise.id}>
-                  {exercise.name}
-                </option>
-              ))}
+    <section className="card min-w-0 p-4 sm:p-5 md:p-6" aria-label="Strength progress chart">
+      <div className="grid min-w-0 gap-3 sm:grid-cols-[minmax(0,1.5fr)_minmax(180px,.5fr)] sm:items-end">
+        <label className="min-w-0 text-sm font-semibold text-muted">Exercise
+          <select className="field mt-1 min-h-12" aria-label="Exercise" value={selected} onChange={event => { setProgress(null); setPending(true); setSelected(event.target.value); setError('') }} disabled={!strengthExercises.length}>
+            {!strengthExercises.length && <option value="">No strength exercises yet</option>}
+            {[...strengthExercises].sort((a, b) => a.name.localeCompare(b.name)).map(exercise => <option value={exercise.id} key={exercise.id}>{exercise.name}</option>)}
+          </select>
+        </label>
+        <label className="min-w-0 text-sm font-semibold text-muted">Date range
+          <select className="field mt-1 min-h-12" aria-label="Chart date range" value={rangeKey} onChange={event => setRangeKey(event.target.value as RangeKey)}>
+            <option value="4w">Last 4 weeks</option>
+            <option value="12w">Last 12 weeks</option>
+            <option value="6m">Last 6 months</option>
+            <option value="all">All available</option>
           </select>
         </label>
       </div>
-      <div
-        className="mt-5 flex flex-wrap gap-2"
-        role="group"
-        aria-label="Progress chart measure"
-      >
-        {metrics.map((item) => (
-          <button
-            key={item.id}
-            className={
-              metric === item.id ? 'button-primary !py-2' : 'button-quiet !py-2'
-            }
-            onClick={() => setMetric(item.id)}
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
+
       {pending ? (
-        <div className="mt-5 rounded-xl bg-paper p-10 text-center text-sm text-muted">
-          Loading exercise history…
-        </div>
+        <div className="mt-5 rounded-xl bg-paper p-8 text-center text-sm text-muted" role="status">Loading comparable sets…</div>
+      ) : !selectedExercise ? (
+        <div className="mt-5 rounded-xl bg-paper px-5 py-8 text-sm text-muted">Add a loaded strength exercise to track comparable working sets here.</div>
       ) : error ? (
-        <p
-          className="mt-5 rounded-xl bg-red-400/10 p-4 text-sm text-red-300"
-          role="alert"
-        >
-          {error}
-        </p>
-      ) : chartPoints.length ? (
-        <div className="mt-5 overflow-hidden rounded-xl bg-paper p-2 sm:p-4">
-          <p className="px-2 text-sm font-semibold">
-            {activeMetric.label} · {activeMetric.unit}
-          </p>
-          {selectedExercise?.kind === 'strength' && (
-            <p className="px-2 pt-1 text-xs text-muted">
-              {weightBasisLabel(progress?.weightBasis ?? selectedExercise.weightBasis)} history only. Per-side volume counts both sides; added-plates-only volume includes plates only.
+        <p className="mt-5 rounded-xl bg-red-400/10 p-4 text-sm text-red-300" role="alert">{error}</p>
+      ) : scoped.length === 0 ? (
+        <div className="mt-5 rounded-xl bg-paper px-5 py-8 text-sm text-muted">{scopedHistory.length > 0 ? `No completed ${selectedExercise.name} sets in this range use the current ${weightBasisLabel(basis)} basis. Older entries keep the basis recorded when you logged them.` : `No completed ${selectedExercise.name} sets are in this date range.`}</div>
+      ) : benchmarkReps == null ? (
+        <div className="mt-5 rounded-xl bg-paper px-5 py-8 text-sm text-muted">There are no completed sets with both a recorded load and reps under {weightBasisLabel(basis)} in this range. Older sets keep the basis recorded when you logged them.</div>
+      ) : (
+        <div className="mt-5 min-w-0 rounded-xl bg-paper p-3 sm:p-5">
+          <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+            <p className="min-w-0 break-words text-base font-bold">{selectedExercise.name} · best set at {benchmarkReps} reps</p>
+            <p className="shrink-0 text-xs text-muted">{weightBasisLabel(basis)}</p>
+          </div>
+          {latest && previous ? (
+            <p className="mt-2 text-sm leading-6 text-muted">
+              Latest {formatKg(latest.weightKg)} kg × {benchmarkReps} on {dateLabel(latest.day)} · {latest.weightKg === previous.weightKg ? 'same load' : `${latest.weightKg > previous.weightKg ? '+' : '−'}${formatKg(Math.abs(latest.weightKg - previous.weightKg))} kg`} vs {dateLabel(previous.day)} at the same reps.
             </p>
+          ) : (
+            <p className="mt-2 text-sm leading-6 text-muted">{latest ? `One workout has a comparable ${benchmarkReps}-rep set (${formatKg(latest.weightKg)} kg); there is no earlier same-rep comparison in this range.` : `No ${benchmarkReps}-rep loads are recorded in this range.`}</p>
           )}
           <svg
-            viewBox="0 0 800 220"
-            className="progress-svg mt-2 h-56 w-full"
+            viewBox="0 0 980 280"
+            className="progress-svg mt-4 block h-56 w-full sm:h-72"
             role="img"
-            aria-label={`${activeMetric.label} progress over ${chartPoints.length} workouts`}
+            aria-label={`${selectedExercise.name}, best load at ${benchmarkReps} reps, ${weightBasisLabel(basis)}, ${rangeLabel}`}
           >
-            {[35, 107, 180].map((y) => (
-              <line
-                key={y}
-                x1="24"
-                x2="776"
-                y1={y}
-                y2={y}
-                stroke="#303537"
-                strokeDasharray="4 6"
-              />
-            ))}
-            {chartPoints.length > 1 && (
-              <path
-                className="chart-line"
-                pathLength="1"
-                d={path}
-                fill="none"
-                stroke="#c4f563"
-                strokeWidth="4"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            )}
-            {chartPoints.map((point) => (
-              <circle
-                key={`${point.point.date}:${point.index}`}
-                cx={point.x}
-                cy={point.y}
-                r="5"
-                fill="#c4f563"
-                stroke="#191d1f"
-                strokeWidth="2"
-              >
-                <title>{`${point.value.toLocaleString(undefined, { maximumFractionDigits: 1 })} ${activeMetric.unit} on ${dateLabel(point.point.date)}`}</title>
+            {[48, 133, 218].map(y => <line key={y} x1="62" x2="930" y1={y} y2={y} stroke="#303537" strokeDasharray="4 6" />)}
+            {chartPoints.length > 1 && <path className="chart-line" pathLength="1" d={chartPath} fill="none" stroke="#c4f563" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />}
+            {chartPoints.map(point => (
+              <circle key={`${point.point.date}:${point.index}`} cx={point.x} cy={point.y} r="7" fill="#c4f563" stroke="#191d1f" strokeWidth="3">
+                <title>{`${formatKg(point.weightKg)} kg × ${benchmarkReps} reps on ${dateLabel(point.day)} · ${weightBasisLabel(basis)}`}</title>
               </circle>
             ))}
           </svg>
-          <div className="flex justify-between px-2 text-xs text-muted">
-            <span>{dateLabel(chartPoints[0].point.date)}</span>
-            <span>
-              {dateLabel(chartPoints[chartPoints.length - 1].point.date)}
-            </span>
+          <div className="flex min-w-0 justify-between gap-4 px-1 text-xs text-muted">
+            <span>{chartPoints.length ? dateLabel(chartPoints[0].day) : rangeLabel}</span>
+            <span>{dateLabel(today)}</span>
           </div>
-          <p className="mt-2 px-2 text-xs text-muted">
-            {chartPoints.length} completed workout
-            {chartPoints.length === 1 ? '' : 's'} with this measure.
-          </p>
+          {benchmarkRows.length < 2 && <p className="mt-3 text-xs text-muted">Only matching rep counts are plotted. A second completed workout at {benchmarkReps} reps is needed before a comparison is shown.</p>}
         </div>
-      ) : (
-        <div className="mt-5 rounded-xl bg-paper px-5 py-10 text-center text-sm text-muted">
-          No {activeMetric.label.toLowerCase()} data for this exercise yet.
-        </div>
+      )}
+
+      {selectedExercise && (
+        <details className="mt-4 border-t border-line pt-2">
+          <summary className="cursor-pointer py-3 text-sm font-bold">See details <span className="ml-2 font-normal text-muted">records and set history</span></summary>
+          <div className="space-y-5 pb-2">
+            <section aria-labelledby="selected-exercise-records">
+              <h3 id="selected-exercise-records" className="text-sm font-bold">Personal records · {selectedExercise.name}</h3>
+              {records.length ? (
+                <div className="mt-2 flex min-w-0 flex-wrap gap-2 text-sm">
+                  {records.map(item => (
+                    <div className="min-w-0 rounded-xl bg-paper p-3" key={`${item.exerciseId}:${item.weightBasis ?? 'bodyweight'}`}>
+                      {item.weightBasis && <p className="text-xs font-semibold text-muted">{weightBasisLabel(item.weightBasis)}</p>}
+                      <div className="mt-2 flex min-w-0 flex-wrap gap-2 text-sm">
+                        {item.heaviestSetKg != null && <span>Heaviest {formatKg(item.heaviestSetKg)} kg</span>}
+                        {item.mostReps != null && <span>Most reps {item.mostReps} at {item.mostRepsAtKg == null ? '—' : `${formatKg(item.mostRepsAtKg)} kg`}</span>}
+                        {item.estimatedOneRmKg != null && <span>Estimated 1RM {formatKg(item.estimatedOneRmKg)} kg</span>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : <p className="mt-2 text-sm text-muted">No personal record is available for this exercise yet.</p>}
+            </section>
+            <section aria-labelledby="exercise-set-history">
+              <h3 id="exercise-set-history" className="text-sm font-bold">Completed set history <span className="font-normal text-muted">· {rangeLabel}</span></h3>
+              {recentHistory.length ? (
+                <div className="mt-2 divide-y divide-line">
+                  {recentHistory.map((item, index) => (
+                    <div className="flex min-w-0 flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between" key={`${item.entry.date}:${item.index}:${index}`}>
+                      <p className="shrink-0 text-sm font-semibold">{dateLabel(item.day)}</p>
+                      <div className="flex min-w-0 flex-wrap gap-x-4 gap-y-1 text-sm">
+                        {item.entry.sets.map((set, setIndex) => (
+                          <span className="min-w-0 text-muted" key={`${setIndex}:${set.reps}:${set.weightBasis}`}>
+                            {set.weightKg == null ? 'No load' : `${formatKg(set.weightKg)} kg · ${weightBasisLabel(set.weightBasis)}`} × {set.reps == null ? '—' : `${set.reps} reps`}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : <p className="mt-2 text-sm text-muted">No completed sets for this exercise in this date range.</p>}
+            </section>
+            <SessionComparisonPanel history={history} />
+          </div>
+        </details>
       )}
     </section>
   )
+}
+
+function localDateInputFor(date: Date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 }
 
 function SessionComparisonPanel({ history }: { history: WorkoutSession[] }) {

@@ -39,13 +39,13 @@ const titles: Record<
   },
   review: {
     label: 'TRAINING DATA',
-    title: 'Training review',
-    description: 'See what changed in your training and the sessions behind it.',
+    title: 'How did training go?',
+    description: 'A factual look at this week’s plan and completed sessions.',
   },
   progress: {
     label: 'TRAINING DATA',
-    title: 'Progress',
-    description: 'Review your training history and measurements.',
+    title: 'Am I getting stronger?',
+    description: 'Follow one exercise at comparable reps over time.',
   },
   history: {
     label: 'TRAINING',
@@ -201,9 +201,11 @@ export function AppShell({
               <h1 className="page-title">{title.title}</h1>
               <p className="page-description">{title.description}</p>
             </div>
-            <button className="button-quiet new-routine-button" onClick={onNew}>
-              <Icon name="plus" size={17} /> New routine
-            </button>
+            {page !== 'progress' && page !== 'review' && (
+              <button className="button-quiet new-routine-button" onClick={onNew}>
+                <Icon name="plus" size={17} /> New routine
+              </button>
+            )}
           </div>
           <div key={page} className="page-content">
             {children}

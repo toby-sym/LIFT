@@ -891,30 +891,50 @@ public static class LiftEndpoints
                 .Take(365)
                 .ToListAsync();
             var points = new List<object>();
+            var history = new List<object>();
             foreach (var session in sessions.OrderBy(x => x.EffectiveDate))
             {
                 var sets = session.Exercises.Where(x => x.ExerciseDefinitionId == id)
-                    .SelectMany(x => x.Sets.Where(set => set.Completed && set.WeightBasis == exercise.WeightBasis)
+                    .SelectMany(x => x.Sets.Where(set => set.Completed)
                         .Select(set => new { x.Kind, Set = set }))
                     .ToList();
                 if (sets.Count == 0) continue;
-                var loads = sets.Select(x => EffectiveLoad(x.Kind, x.Set)).Where(x => x.HasValue).Select(x => x!.Value).ToList();
-                var reps = sets.Sum(x => x.Set.Reps ?? 0);
-                var estimatedMax = sets.Select(x => EstimateOneRepMax(x.Kind, x.Set)).Where(x => x.HasValue).Select(x => x!.Value).ToList();
-                var volumeComplete = sets.All(x => EffectiveLoad(x.Kind, x.Set).HasValue && x.Set.Reps.HasValue);
-                decimal? volumeKg = volumeComplete ? sets.Sum(x => ExerciseWeightBasis.TonnageLoad(x.Kind, x.Set)!.Value * x.Set.Reps!.Value) : null;
+                var date = session.WorkoutDay?.ToString("yyyy-MM-dd") ?? session.CompletedAt?.ToString("O");
+                history.Add(new
+                {
+                    date,
+                    sets = sets.Select(x => new
+                    {
+                        reps = x.Set.Reps,
+                        weightKg = x.Set.WeightKg,
+                        weightBasis = x.Set.WeightBasis
+                    }).ToList()
+                });
+                var comparableSets = sets.Where(x => x.Set.WeightBasis == exercise.WeightBasis).ToList();
+                if (comparableSets.Count == 0) continue;
+                var loads = comparableSets.Select(x => EffectiveLoad(x.Kind, x.Set)).Where(x => x.HasValue).Select(x => x!.Value).ToList();
+                var reps = comparableSets.Sum(x => x.Set.Reps ?? 0);
+                var estimatedMax = comparableSets.Select(x => EstimateOneRepMax(x.Kind, x.Set)).Where(x => x.HasValue).Select(x => x!.Value).ToList();
+                var volumeComplete = comparableSets.Count > 0 && comparableSets.All(x => EffectiveLoad(x.Kind, x.Set).HasValue && x.Set.Reps.HasValue);
+                decimal? volumeKg = volumeComplete ? comparableSets.Sum(x => ExerciseWeightBasis.TonnageLoad(x.Kind, x.Set)!.Value * x.Set.Reps!.Value) : null;
                 points.Add(new
                 {
-                    date = session.WorkoutDay?.ToString("yyyy-MM-dd") ?? session.CompletedAt?.ToString("O"),
+                    date,
                     weightBasis = exercise.WeightBasis,
                     bestLoadKg = loads.Count > 0 ? loads.Max() : (decimal?)null,
                     totalReps = reps,
                     estimatedOneRmKg = estimatedMax.Count > 0 ? estimatedMax.Max() : (decimal?)null,
                     volumeKg,
-                    volumeComplete
+                    volumeComplete,
+                    sets = comparableSets.Select(x => new
+                    {
+                        reps = x.Set.Reps,
+                        weightKg = x.Set.WeightKg,
+                        weightBasis = x.Set.WeightBasis
+                    }).ToList()
                 });
             }
-            return Results.Ok(new { exerciseId = exercise.Id, exercise.Name, weightBasis = exercise.WeightBasis, points });
+            return Results.Ok(new { exerciseId = exercise.Id, exercise.Name, weightBasis = exercise.WeightBasis, points, history });
         });
 
         api.MapGet("/stats", async (LiftDbContext db, ClaimsPrincipal user) =>
