@@ -3,12 +3,13 @@ import { Brand, Icon, type IconName } from './Studio'
 import { useLocalDay } from './dates'
 import { appVersion } from '../version'
 
-export type Page = 'today' | 'routines' | 'exercises' | 'review' | 'progress' | 'history'
+export type Page = 'today' | 'routines' | 'blocks' | 'exercises' | 'review' | 'progress' | 'history' | 'settings'
 const navigation: { id: Page; label: string; icon: IconName }[] = [
   { id: 'today', label: 'Overview', icon: 'overview' },
   { id: 'routines', label: 'Routines', icon: 'routine' },
+  { id: 'blocks', label: 'Blocks', icon: 'blocks' },
   { id: 'exercises', label: 'Exercise library', icon: 'exercise' },
-  { id: 'review', label: 'Training review', icon: 'progress' },
+  { id: 'review', label: 'Training review', icon: 'clipboardCheck' },
   { id: 'progress', label: 'Progress', icon: 'progress' },
   { id: 'history', label: 'History', icon: 'history' },
 ]
@@ -25,6 +26,11 @@ const titles: Record<
     label: 'TRAINING',
     title: 'Routines',
     description: 'Create and manage your training routines.',
+  },
+  blocks: {
+    label: 'TRAINING',
+    title: 'Training blocks',
+    description: 'Arrange your routines into a focused four- or six-week plan.',
   },
   exercises: {
     label: 'TRAINING',
@@ -45,6 +51,11 @@ const titles: Record<
     label: 'TRAINING',
     title: 'History',
     description: 'Review completed sessions.',
+  },
+  settings: {
+    label: 'ACCOUNT',
+    title: 'Settings',
+    description: 'Choose which optional effort fields appear while logging a workout.',
   },
 }
 
@@ -164,6 +175,16 @@ export function AppShell({
               <i /> {hasActive ? 'Session in progress' : 'No active session'}
             </span>
             <button
+              type="button"
+              className={`settings-shortcut ${page === 'settings' ? 'is-active' : ''}`}
+              aria-label="Settings"
+              aria-current={page === 'settings' ? 'page' : undefined}
+              onClick={() => navigate('settings')}
+            >
+              <Icon name="settings" size={18} />
+              <span>Settings</span>
+            </button>
+            <button
               className="mobile-signout icon-button"
               aria-label="Sign out"
               disabled={busy}
@@ -203,6 +224,8 @@ export function AppShell({
                 ? 'Exercises'
                 : item.id === 'review'
                   ? 'Review'
+                  : item.id === 'blocks'
+                    ? 'Blocks'
                   : item.label}
             </span>
           </button>

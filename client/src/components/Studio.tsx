@@ -7,7 +7,7 @@ import {
   type ReactNode,
 } from 'react'
 import type { WorkoutSession } from '../api'
-import { dayKey, useLocalDay } from './dates'
+import { dayKey, sessionDate, useLocalDay } from './dates'
 
 export type IconName =
   | 'overview'
@@ -27,6 +27,9 @@ export type IconName =
   | 'chevron'
   | 'target'
   | 'trophy'
+  | 'settings'
+  | 'clipboardCheck'
+  | 'blocks'
 
 const iconPaths: Record<IconName, ReactNode> = {
   overview: (
@@ -92,6 +95,25 @@ const iconPaths: Record<IconName, ReactNode> = {
   trophy: (
     <>
       <path d="M8 3h8v7a4 4 0 0 1-8 0V3Zm4 11v6m-4 1h8M8 5H4v3a4 4 0 0 0 4 4m8-7h4v3a4 4 0 0 1-4 4" />
+    </>
+  ),
+  settings: (
+    <>
+      <circle cx="12" cy="12" r="3" />
+      <path d="m19.4 15 .1.1 1.4 1.1-1.5 2.6-1.7-.7a8 8 0 0 1-1.7 1l-.3 1.8h-3l-.3-1.8a8 8 0 0 1-1.7-1l-1.7.7-1.5-2.6 1.4-1.1a7 7 0 0 1 0-2l-1.4-1.1 1.5-2.6 1.7.7a8 8 0 0 1 1.7-1L12 7.2h3l.3 1.8a8 8 0 0 1 1.7 1l1.7-.7 1.5 2.6-1.4 1.1a7 7 0 0 1 .6 2Z" transform="translate(-2 -2)" />
+    </>
+  ),
+  clipboardCheck: (
+    <>
+      <rect x="5" y="4" width="14" height="17" rx="2" />
+      <path d="M9 4.5h6v3H9zM8 13l2.5 2.5L16 10" />
+    </>
+  ),
+  blocks: (
+    <>
+      <path d="M7 3H5a2 2 0 0 0-2 2v15a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1V5a2 2 0 0 0-2-2h-2" />
+      <rect x="8" y="2" width="8" height="5" rx="1.5" />
+      <path d="M8 12h8m-8 4h5" />
     </>
   ),
 }
@@ -222,7 +244,7 @@ export function TrainingChart({ history }: { history: WorkoutSession[] }) {
     )
     const key = dayKey(date)
     const sessions = history.filter(
-      (s) => !s.excludedFromStats && s.completedAt && dayKey(new Date(s.completedAt)) === key,
+      (s) => !s.excludedFromStats && s.completedAt && dayKey(sessionDate(s)) === key,
     )
     return {
       date,
@@ -352,7 +374,7 @@ export function ActivityCalendar({ history }: { history: WorkoutSession[] }) {
       date,
       count: history.filter(
         (s) =>
-          !s.excludedFromStats && s.completedAt && dayKey(new Date(s.completedAt)) === dayKey(date),
+          !s.excludedFromStats && s.completedAt && dayKey(sessionDate(s)) === dayKey(date),
       ).length,
     }
   })

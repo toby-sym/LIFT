@@ -15,6 +15,12 @@ public sealed class LiftDbContext(DbContextOptions<LiftDbContext> options) : Ide
     public DbSet<WorkoutExercise> WorkoutExercises => Set<WorkoutExercise>();
     public DbSet<WorkoutExerciseOption> WorkoutExerciseOptions => Set<WorkoutExerciseOption>();
     public DbSet<WorkoutSet> WorkoutSets => Set<WorkoutSet>();
+    public DbSet<WorkoutLoggingPreference> WorkoutLoggingPreferences => Set<WorkoutLoggingPreference>();
+    public DbSet<ReviewConversation> ReviewConversations => Set<ReviewConversation>();
+    public DbSet<ReviewChatMessage> ReviewChatMessages => Set<ReviewChatMessage>();
+    public DbSet<ReviewAiUsageBucket> ReviewAiUsageBuckets => Set<ReviewAiUsageBucket>();
+    public DbSet<TrainingBlock> TrainingBlocks => Set<TrainingBlock>();
+    public DbSet<TrainingBlockSession> TrainingBlockSessions => Set<TrainingBlockSession>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -103,6 +109,59 @@ public sealed class LiftDbContext(DbContextOptions<LiftDbContext> options) : Ide
             entity.Property(x => x.Rpm).HasPrecision(7, 2);
             entity.HasIndex(x => new { x.ExerciseId, x.Order });
         });
+        modelBuilder.Entity<WorkoutLoggingPreference>(entity =>
+        {
+            entity.HasKey(x => x.OwnerId);
+            entity.HasOne<IdentityUser>().WithMany().HasForeignKey(x => x.OwnerId).OnDelete(DeleteBehavior.Cascade);
+        });
+        modelBuilder.Entity<ReviewConversation>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Title).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.TimeZoneId).HasMaxLength(100).IsRequired();
+            entity.Property(x => x.ContextSummaryJson).HasMaxLength(2000).IsRequired();
+            entity.HasOne<IdentityUser>().WithMany().HasForeignKey(x => x.OwnerId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasMany(x => x.Messages).WithOne().HasForeignKey(x => x.ConversationId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(x => new { x.OwnerId, x.UpdatedAt });
+        });
+        modelBuilder.Entity<ReviewChatMessage>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Role).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.Content).HasMaxLength(2000).IsRequired();
+            entity.Property(x => x.EvidenceJson).HasMaxLength(4000).IsRequired();
+            entity.HasIndex(x => new { x.ConversationId, x.Sequence }).IsUnique();
+        });
+        modelBuilder.Entity<ReviewAiUsageBucket>(entity =>
+        {
+            entity.HasKey(x => new { x.BucketKey, x.UtcDate });
+            entity.Property(x => x.BucketKey).HasMaxLength(160).IsRequired();
+        });
+        modelBuilder.Entity<TrainingBlock>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Name).HasMaxLength(100).IsRequired();
+            entity.Property(x => x.ScheduleVersion).IsConcurrencyToken();
+            entity.HasIndex(x => new { x.OwnerId, x.CreatedAt });
+            entity.HasOne<IdentityUser>().WithMany().HasForeignKey(x => x.OwnerId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasMany(x => x.Sessions).WithOne(x => x.Block).HasForeignKey(x => x.TrainingBlockId).OnDelete(DeleteBehavior.Cascade);
+        });
+        modelBuilder.Entity<TrainingBlockSession>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.RoutineName).HasMaxLength(100).IsRequired();
+            entity.HasOne<IdentityUser>().WithMany().HasForeignKey(x => x.OwnerId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(x => x.Routine).WithMany().HasForeignKey(x => x.RoutineId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne(x => x.Block).WithMany(x => x.Sessions).HasForeignKey(x => x.TrainingBlockId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(x => new { x.TrainingBlockId, x.ProgramOrder }).IsUnique();
+            entity.HasIndex(x => new { x.TrainingBlockId, x.ScheduledDate });
+        });
+        modelBuilder.Entity<WorkoutSession>(entity =>
+        {
+            entity.HasOne(x => x.TrainingBlockSession).WithOne(x => x.WorkoutSession)
+                .HasForeignKey<WorkoutSession>(x => x.TrainingBlockSessionId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasIndex(x => x.TrainingBlockSessionId).IsUnique();
+        });
     }
 }
 
@@ -171,14 +230,18 @@ public sealed class WorkoutSession
     public Guid Id { get; set; } = Guid.NewGuid();
     public required string OwnerId { get; set; }
     public Guid? RoutineId { get; set; }
+    public Guid? TrainingBlockSessionId { get; set; }
     public required string Name { get; set; }
     public DateTime StartedAt { get; set; } = DateTime.UtcNow;
     public DateTime? CompletedAt { get; set; }
+    public DateTime? WorkoutDay { get; set; }
+    public DateTime? EffectiveDate => WorkoutDay ?? CompletedAt;
     public bool ExcludedFromStats { get; set; }
     public string Notes { get; set; } = "";
     public int? Rating { get; set; }
     public string RatingNote { get; set; } = "";
     public List<WorkoutExercise> Exercises { get; set; } = [];
+    public TrainingBlockSession? TrainingBlockSession { get; set; }
 }
 
 public sealed class WorkoutExercise
@@ -189,6 +252,7 @@ public sealed class WorkoutExercise
     public Guid? ExerciseDefinitionId { get; set; }
     public Guid? GroupId { get; set; }
     public int Order { get; set; }
+    public bool Skipped { get; set; }
     public string? SlotName { get; set; }
     public required string Name { get; set; }
     public string Kind { get; set; } = "strength";
@@ -234,4 +298,75 @@ public sealed class WorkoutSet
     public decimal? ResistanceLevel { get; set; }
     public decimal? Rpm { get; set; }
     public bool Completed { get; set; }
+}
+
+public sealed class WorkoutLoggingPreference
+{
+    public required string OwnerId { get; set; }
+    public bool ShowRpe { get; set; } = true;
+    public bool ShowRir { get; set; } = true;
+}
+
+public sealed class ReviewConversation
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public required string OwnerId { get; set; }
+    public required string Title { get; set; } = "New training review";
+    public DateOnly ScopeStart { get; set; }
+    public DateOnly ScopeEnd { get; set; }
+    public required string TimeZoneId { get; set; } = "UTC";
+    public int ScopeVersion { get; set; } = 1;
+    public int NextSequence { get; set; } = 1;
+    public string ContextSummaryJson { get; set; } = "{\"version\":1,\"statedGoals\":[],\"openQuestions\":[]}";
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+    public List<ReviewChatMessage> Messages { get; set; } = [];
+}
+
+public sealed class ReviewChatMessage
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid ConversationId { get; set; }
+    public int Sequence { get; set; }
+    public int ScopeVersion { get; set; }
+    public required string Role { get; set; }
+    public required string Content { get; set; }
+    public string EvidenceJson { get; set; } = "[]";
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+}
+
+public sealed class ReviewAiUsageBucket
+{
+    public required string BucketKey { get; set; }
+    public DateOnly UtcDate { get; set; }
+    public int Requests { get; set; }
+}
+
+public sealed class TrainingBlock
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public required string OwnerId { get; set; }
+    public required string Name { get; set; }
+    public int Weeks { get; set; }
+    public DateOnly StartDate { get; set; }
+    public int ScheduleVersion { get; set; } = 1;
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public List<TrainingBlockSession> Sessions { get; set; } = [];
+}
+
+public sealed class TrainingBlockSession
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid TrainingBlockId { get; set; }
+    public required string OwnerId { get; set; }
+    public Guid? RoutineId { get; set; }
+    public required string RoutineName { get; set; }
+    public int WeekNumber { get; set; }
+    public int DayOffset { get; set; }
+    public int ProgramOrder { get; set; }
+    public DateOnly PlannedDate { get; set; }
+    public DateOnly ScheduledDate { get; set; }
+    public TrainingBlock? Block { get; set; }
+    public Routine? Routine { get; set; }
+    public WorkoutSession? WorkoutSession { get; set; }
 }

@@ -10,9 +10,10 @@ import {
   type Routine,
   type RoutineInput,
   type Stats,
-  type TrainingReview,
-  type TrainingReviewSummary,
+  type TrainingBlock,
   type WorkoutSession,
+  type WorkoutLoggingSettings,
+  type WorkoutPerformance,
   type WorkoutSet,
   type WorkoutSetInput,
 } from './api'
@@ -26,14 +27,18 @@ import {
   Icon,
   Modal,
 } from './components/Studio'
-type Account = { email: string }
+import { sessionDate } from './components/dates'
+import { ReviewChatPage } from './components/ReviewChat'
+import { TrainingBlocksPage } from './components/TrainingBlocks'
+type Account = { email: string; workoutLoggingSettings: WorkoutLoggingSettings }
+const defaultWorkoutLoggingSettings: WorkoutLoggingSettings = { showRpe: true, showRir: true }
 
 const dateLabel = (value: string) =>
   new Intl.DateTimeFormat(undefined, {
     day: 'numeric',
     month: 'short',
     year: 'numeric',
-  }).format(new Date(value))
+  }).format(/^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T12:00:00`) : new Date(value))
 
 const localDateInput = () => {
   const now = new Date()
@@ -68,9 +73,10 @@ function App() {
   const [startupError, setStartupError] = useState(false)
   const [page, setPage] = useState<Page>('today')
   const [routines, setRoutines] = useState<Routine[]>([])
+  const [trainingBlocks, setTrainingBlocks] = useState<TrainingBlock[]>([])
   const [active, setActive] = useState<WorkoutSession | null>(null)
   const [history, setHistory] = useState<WorkoutSession[]>([])
-  const [trainingReview, setTrainingReview] = useState<TrainingReview | null>(null)
+  const [focusedHistorySessionId, setFocusedHistorySessionId] = useState<string | null>(null)
   const [stats, setStats] = useState<Stats>({
     workouts: 0,
     weeklySets: 0,
@@ -88,6 +94,7 @@ function App() {
   const [editingExercise, setEditingExercise] = useState<
     ExerciseDefinition | 'new' | null
   >(null)
+  const [createForSession, setCreateForSession] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -105,7 +112,7 @@ function App() {
       nextStats,
       nextExercises,
       nextBodyweight,
-      nextTrainingReview,
+      nextTrainingBlocks,
     ] = await Promise.all([
       request<Routine[]>('/api/routines'),
       request<WorkoutSession | null>('/api/sessions/active'),
@@ -113,7 +120,7 @@ function App() {
       request<Stats>('/api/stats'),
       request<ExerciseDefinition[]>('/api/exercises'),
       request<BodyweightEntry[]>('/api/bodyweight'),
-      request<TrainingReview>('/api/training-review'),
+      request<TrainingBlock[]>('/api/training-blocks'),
     ])
     setRoutines(nextRoutines)
     setActive(nextActive)
@@ -121,7 +128,7 @@ function App() {
     setStats(nextStats)
     setExerciseLibrary(nextExercises)
     setBodyweightEntries(nextBodyweight)
-    setTrainingReview(nextTrainingReview)
+    setTrainingBlocks(nextTrainingBlocks)
   }
 
   useEffect(() => {
@@ -162,10 +169,21 @@ function App() {
       setAccount(null)
       setActive(null)
       setRoutines([])
+      setTrainingBlocks([])
       setHistory([])
-      setTrainingReview(null)
       setExerciseLibrary([])
       setBodyweightEntries([])
+      setAccount(null)
+    })
+  }
+
+  async function saveWorkoutLoggingSettings(settings: WorkoutLoggingSettings) {
+    await run(async () => {
+      const saved = await request<WorkoutLoggingSettings>('/api/me/workout-settings', {
+        method: 'PUT',
+        body: json(settings),
+      })
+      setAccount(current => current ? { ...current, workoutLoggingSettings: saved } : current)
     })
   }
 
@@ -194,7 +212,7 @@ function App() {
   }) {
     await run(async () => {
       const current = editingExercise
-      await request<ExerciseDefinition>(
+      const saved = await request<ExerciseDefinition>(
         current && current !== 'new'
           ? `/api/exercises/${current.id}`
           : '/api/exercises',
@@ -203,8 +221,30 @@ function App() {
           body: json(input),
         },
       )
+      if (createForSession && current === 'new') {
+        const session = await request<WorkoutSession>(
+          `/api/sessions/${createForSession}/exercises`,
+          { method: 'POST', body: json({ exerciseId: saved.id, sets: 3 }) },
+        )
+        setActive(session)
+      }
       await loadData()
       setEditingExercise(null)
+      setCreateForSession(null)
+    })
+  }
+
+  async function updateSessionMovement(
+    sessionId: string,
+    input: { slotId: string | null; exerciseId: string | null; sets?: number; confirmCorrection?: boolean; skip?: boolean },
+  ) {
+    await run(async () => {
+      const updated = await request<WorkoutSession>(
+        `/api/sessions/${sessionId}/exercises`,
+        { method: 'POST', body: json(input) },
+      )
+      if (active?.id === sessionId) setActive(updated)
+      else await loadData()
     })
   }
 
@@ -272,47 +312,29 @@ function App() {
     })
   }
 
+  async function startPlannedSession(blockSessionId: string) {
+    await run(async () => {
+      await request<WorkoutSession>('/api/sessions', {
+        method: 'POST',
+        body: json({ blockSessionId }),
+      })
+      await loadData()
+      setPage('today')
+    })
+  }
+
   async function chooseExercise(
     sessionId: string,
     workoutExerciseId: string,
     exerciseId: string,
   ) {
-    const exercise = active?.exercises.find(
-      (item) => item.id === workoutExerciseId,
-    )
-    if (
-      exercise?.exerciseId &&
-      exercise.exerciseId !== exerciseId &&
-      !window.confirm(
-        'Changing this choice clears saved sets and discards unsaved entries for this slot. Continue?',
-      )
-    )
-      return
-    const clearLoggedSets = Boolean(
-      exercise?.sets.some(
-        (set) =>
-          set.completed ||
-          set.weightKg !== null ||
-          set.reps !== null ||
-          set.rpe !== null ||
-          set.rir !== null ||
-          set.actualTempo !== null ||
-          set.durationSeconds !== null ||
-          set.heartRateBpm !== null ||
-          set.resistanceLevel !== null ||
-          set.rpm !== null,
-      ),
-    )
     await run(async () => {
-      setActive(
-        await request<WorkoutSession>(
-          `/api/sessions/${sessionId}/exercises/${workoutExerciseId}/choice`,
-          {
-            method: 'PUT',
-            body: json({ exerciseId, clearLoggedSets }),
-          },
-        ),
+      const updated = await request<WorkoutSession>(
+        `/api/sessions/${sessionId}/exercises/${workoutExerciseId}/choice`,
+        { method: 'PUT', body: json({ exerciseId }) },
       )
+      if (active?.id === sessionId) setActive(updated)
+      else await loadData()
     })
   }
 
@@ -375,6 +397,16 @@ function App() {
     await run(async () => {
       await request<null>(`/api/sessions/${sessionId}`, { method: 'DELETE' })
       await loadData()
+    })
+  }
+
+  async function openReviewEvidence(sessionId: string) {
+    await run(async () => {
+      const session = await request<WorkoutSession>(`/api/sessions/${sessionId}/history`)
+      setHistory(current => [session, ...current.filter(item => item.id !== session.id)])
+      setFocusedHistorySessionId(session.id)
+      setPage('history')
+      window.scrollTo({ top: 0, behavior: 'instant' })
     })
   }
 
@@ -457,6 +489,7 @@ function App() {
               error={error}
               onClose={() => {
                 setEditingExercise(null)
+                setCreateForSession(null)
                 setError('')
               }}
               onSave={saveExercise}
@@ -473,18 +506,28 @@ function App() {
       {page === 'today' && (
         <TodayPage
           active={active}
+          exerciseLibrary={exerciseLibrary}
           routines={routines}
+          trainingBlocks={trainingBlocks}
           stats={stats}
           history={history}
+          settings={account?.workoutLoggingSettings ?? defaultWorkoutLoggingSettings}
           busy={busy}
           onNavigate={setPage}
           onStart={startWorkout}
+          onStartBlockSession={startPlannedSession}
           onNew={() => setEditing('new')}
           onSaveSet={saveSet}
           onSaveNotes={saveNotes}
           onChooseExercise={chooseExercise}
           onFinish={finishWorkout}
           onDiscard={discardWorkout}
+          onUpdateMovement={updateSessionMovement}
+          onCreateExercise={(sessionId) => {
+            setError('')
+            setCreateForSession(sessionId)
+            setEditingExercise('new')
+          }}
         />
       )}
       {page === 'routines' && (
@@ -498,6 +541,17 @@ function App() {
           onNew={() => setEditing('new')}
         />
       )}
+      {page === 'blocks' && (
+        <TrainingBlocksPage
+          blocks={trainingBlocks}
+          routines={routines}
+          busy={busy}
+          activeWorkoutId={active?.id ?? null}
+          onStart={startPlannedSession}
+          onResume={() => setPage('today')}
+          onRefresh={loadData}
+        />
+      )}
       {page === 'exercises' && (
         <ExercisesPage
           exercises={exerciseLibrary}
@@ -506,9 +560,7 @@ function App() {
           onDelete={deleteExercise}
         />
       )}
-      {page === 'review' && trainingReview && (
-        <TrainingReviewPage review={trainingReview} />
-      )}
+      {page === 'review' && <ReviewChatPage onOpenEvidence={openReviewEvidence} />}
       {page === 'progress' && (
         <ProgressPage
           stats={stats}
@@ -519,7 +571,14 @@ function App() {
           onDelete={deleteBodyweight}
         />
       )}
-      {page === 'history' && <HistoryPage history={history} onRefresh={loadData} />}
+      {page === 'history' && <HistoryPage history={history} exerciseLibrary={exerciseLibrary} onRefresh={loadData} focusedSessionId={focusedHistorySessionId} />}
+      {page === 'settings' && account && (
+        <WorkoutLoggingSettingsPage
+          settings={account.workoutLoggingSettings ?? defaultWorkoutLoggingSettings}
+          busy={busy}
+          onSave={saveWorkoutLoggingSettings}
+        />
+      )}
     </AppShell>
   )
 }
@@ -663,11 +722,15 @@ function AuthScreen({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
 
 function TodayPage({
   active,
+  exerciseLibrary,
   routines,
+  trainingBlocks,
   stats,
   history,
+  settings,
   busy,
   onStart,
+  onStartBlockSession,
   onNew,
   onNavigate,
   onSaveSet,
@@ -675,13 +738,19 @@ function TodayPage({
   onChooseExercise,
   onFinish,
   onDiscard,
+  onUpdateMovement,
+  onCreateExercise,
 }: {
   active: WorkoutSession | null
+  exerciseLibrary: ExerciseDefinition[]
   routines: Routine[]
+  trainingBlocks: TrainingBlock[]
   stats: Stats
   history: WorkoutSession[]
+  settings: WorkoutLoggingSettings
   busy: boolean
   onStart: (routine: Routine) => void
+  onStartBlockSession: (sessionId: string) => void
   onNew: () => void
   onNavigate: (page: Page) => void
   onSaveSet: (sessionId: string, setId: string, value: WorkoutSetInput) => void
@@ -698,15 +767,19 @@ function TodayPage({
     ratingNote: string,
   ) => void
   onDiscard: (id: string) => void
+  onUpdateMovement: (sessionId: string, input: { slotId: string | null; exerciseId: string | null; sets?: number; confirmCorrection?: boolean; skip?: boolean }) => void
+  onCreateExercise: (sessionId: string) => void
 }) {
   return (
     <Dashboard
       routines={routines}
+      trainingBlocks={trainingBlocks}
       stats={stats}
       history={history}
       active={active}
       busy={busy}
       onStart={onStart}
+      onStartBlockSession={onStartBlockSession}
       onNew={onNew}
       onNavigate={onNavigate}
       workout={
@@ -714,12 +787,16 @@ function TodayPage({
           <WorkoutPanel
             key={active.id}
             session={active}
+            exerciseLibrary={exerciseLibrary}
             busy={busy}
             onSaveSet={onSaveSet}
             onSaveNotes={onSaveNotes}
             onChooseExercise={onChooseExercise}
             onFinish={onFinish}
             onDiscard={onDiscard}
+            onUpdateMovement={onUpdateMovement}
+            onCreateExercise={onCreateExercise}
+            settings={settings}
           />
         )
       }
@@ -729,14 +806,19 @@ function TodayPage({
 
 function WorkoutPanel({
   session,
+  exerciseLibrary,
   busy,
   onSaveSet,
   onSaveNotes,
   onChooseExercise,
   onFinish,
   onDiscard,
+  onUpdateMovement,
+  onCreateExercise,
+  settings,
 }: {
   session: WorkoutSession
+  exerciseLibrary: ExerciseDefinition[]
   busy: boolean
   onSaveSet: (sessionId: string, setId: string, value: WorkoutSetInput) => void
   onSaveNotes: (sessionId: string, notes: string) => void
@@ -752,14 +834,36 @@ function WorkoutPanel({
     ratingNote: string,
   ) => void
   onDiscard: (id: string) => void
+  onUpdateMovement: (sessionId: string, input: { slotId: string | null; exerciseId: string | null; sets?: number; confirmCorrection?: boolean; skip?: boolean }) => void
+  onCreateExercise: (sessionId: string) => void
+  settings: WorkoutLoggingSettings
 }) {
   const [notes, setNotes] = useState(session.notes)
   const [rating, setRating] = useState(session.rating?.toString() ?? '')
   const [ratingNote, setRatingNote] = useState(session.ratingNote)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [pickerSlotId, setPickerSlotId] = useState<string | null>(null)
+  const [selectedExerciseId, setSelectedExerciseId] = useState('')
+  const [newSetCount, setNewSetCount] = useState('3')
+  const performanceKey = session.exercises
+    .filter(exercise => !exercise.skipped)
+    .map(exercise => `${exercise.id}:${exercise.exerciseId ?? `${exercise.kind}:${exercise.name.trim().toLocaleLowerCase()}`}`)
+    .join('|')
+  const [performanceResult, setPerformanceResult] = useState<{ key: string; data: WorkoutPerformance | null } | null>(null)
+  const performance = performanceResult?.key === performanceKey ? performanceResult.data : null
+  const performanceLoading = performanceResult?.key !== performanceKey
+  useEffect(() => {
+    let current = true
+    request<WorkoutPerformance>(`/api/sessions/${session.id}/performance`)
+      .then(result => { if (current) setPerformanceResult({ key: performanceKey, data: result }) })
+      .catch(() => { if (current) setPerformanceResult({ key: performanceKey, data: null }) })
+    return () => { current = false }
+  }, [session.id, performanceKey])
   const completed = session.exercises
     .flatMap((x) => x.sets)
     .filter((x) => x.completed).length
-  const total = session.exercises.reduce((sum, x) => sum + x.sets.length, 0)
+  const visibleExercises = session.exercises
+  const total = visibleExercises.reduce((sum, x) => sum + (x.skipped ? 0 : x.sets.length), 0)
   const displayGroups: {
     groupId: string | null
     groupType: WorkoutSession['exercises'][number]['groupType']
@@ -767,7 +871,7 @@ function WorkoutPanel({
     indexes: number[]
   }[] = []
   const groupsById = new Map<string, (typeof displayGroups)[number]>()
-  session.exercises.forEach((exercise, index) => {
+  visibleExercises.forEach((exercise, index) => {
     if (!exercise.groupId) {
       displayGroups.push({
         groupId: null,
@@ -801,12 +905,13 @@ function WorkoutPanel({
       className="card workout-exercise scroll-mt-6 p-5 md:p-6"
       key={exercise.id}
     >
-      <div className="mb-5 flex items-center gap-3">
+      <div className="mb-4 flex items-start gap-3">
         <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-paper text-xs font-black">
           {index + 1}
         </span>
         <div>
-          <h3 className="text-lg font-black">{exercise.slotName}</h3>
+          <h3 className="text-lg font-black">{exercise.name}</h3>
+          {exercise.skipped && <p className="mt-1 text-xs font-bold text-muted">Skipped from this workout</p>}
           <p className="mt-1 text-xs font-semibold capitalize text-muted">
             {exercise.section === 'warmup'
               ? 'Warm-up'
@@ -832,12 +937,19 @@ function WorkoutPanel({
               ? ` · Target ${exercise.targetRpm} RPM`
               : ''}
             {exercise.exerciseId && exercise.name !== exercise.slotName
-              ? ` · Using ${exercise.name}`
+              ? ` · Planned ${exercise.slotName}`
               : ''}
           </p>
         </div>
       </div>
-      {exercise.options.length > 1 && (
+      {!exercise.skipped && (
+        <WorkoutPreviousPerformance
+          exercise={exercise}
+          performance={performance?.exercises.find(item => item.workoutExerciseId === exercise.id) ?? null}
+          loading={performanceLoading}
+        />
+      )}
+      {!exercise.skipped && exercise.options.length > 1 && (
         <label className="mb-4 block max-w-md text-xs font-semibold text-muted">
           Choose your exercise for this workout
           <select
@@ -860,7 +972,7 @@ function WorkoutPanel({
           </select>
         </label>
       )}
-      {!exercise.exerciseId && (
+      {!exercise.skipped && !exercise.exerciseId && (
         <p className="mb-3 rounded-lg bg-amber-400/10 px-3 py-2 text-sm text-amber-300">
           Choose an exercise option to unlock set logging.
         </p>
@@ -868,7 +980,7 @@ function WorkoutPanel({
       <div className="space-y-2">
         {exercise.sets.map((set) => (
           <SetRow
-            key={`${exercise.exerciseId}:${set.id}:${set.weightKg}:${set.reps}:${set.rpe}:${set.rir}:${set.actualTempo}:${set.durationSeconds}:${set.heartRateBpm}:${set.resistanceLevel}:${set.rpm}:${set.completed}`}
+            key={`${exercise.exerciseId}:${set.id}`}
             set={set}
             kind={exercise.kind}
             oneRepMaxKg={exercise.oneRepMaxKg}
@@ -876,12 +988,23 @@ function WorkoutPanel({
             targetHeartRateMax={exercise.targetHeartRateMax}
             targetResistanceLevel={exercise.targetResistanceLevel}
             targetRpm={exercise.targetRpm}
+            isActiveLogger
+            showRpe={settings.showRpe}
+            showRir={settings.showRir}
             busy={busy}
             disabled={!exercise.exerciseId}
             onSave={(value) => onSaveSet(session.id, set.id, value)}
           />
         ))}
       </div>
+      {exercise.routineSlotId && (
+        <div className="mt-4 flex flex-wrap gap-2">
+          {exercise.skipped ? <button type="button" className="button-quiet min-h-11" disabled={busy} onClick={() => onUpdateMovement(session.id, { slotId: exercise.id, exerciseId: null, skip: false })}>Restore exercise</button> : <>
+            <button type="button" className="button-quiet min-h-11" disabled={busy} onClick={() => onUpdateMovement(session.id, { slotId: exercise.id, exerciseId: null })}>Skip exercise</button>
+            <button type="button" className="button-quiet min-h-11" disabled={busy} onClick={() => { setPickerSlotId(exercise.id); setSelectedExerciseId(''); setPickerOpen(true) }}>Replace exercise</button>
+          </>}
+        </div>
+      )}
     </div>
   )
 
@@ -944,6 +1067,9 @@ function WorkoutPanel({
           movements
         </span>
         <RestTimer />
+      </div>
+      <div className="flex flex-wrap gap-3">
+        <button type="button" className="button-accent min-h-12" onClick={() => { setPickerSlotId(null); setSelectedExerciseId(''); setPickerOpen(true) }} disabled={busy}>Add exercise</button>
       </div>
       {displayGroups.map((group) =>
         group.groupId ? (
@@ -1057,6 +1183,16 @@ function WorkoutPanel({
           Discard workout
         </button>
       </div>
+      {pickerOpen && (
+        <Modal label={pickerSlotId ? 'Replace planned exercise' : 'Add workout exercise'} onClose={() => setPickerOpen(false)}>
+          <div className="editor-form">
+            <div className="flex items-start justify-between gap-4"><div><p className="eyebrow mb-2">Workout exercise</p><h2 className="text-2xl font-black">{pickerSlotId ? 'Replace exercise' : 'Add exercise'}</h2></div><button type="button" className="min-h-11 min-w-11" aria-label="Close" onClick={() => setPickerOpen(false)}><Icon name="close" /></button></div>
+            {exerciseLibrary.length ? <label className="mt-6 block text-sm font-bold">Choose from your library<select className="field mt-2 min-h-12" value={selectedExerciseId} onChange={event => setSelectedExerciseId(event.target.value)}><option value="">Choose an exercise</option>{exerciseLibrary.map(exercise => <option key={exercise.id} value={exercise.id}>{exercise.name} · {exercise.kind === 'strength' ? 'Loaded strength' : exercise.kind === 'bodyweight' ? 'Bodyweight' : 'Cardio'}</option>)}</select></label> : <p className="mt-6 text-sm text-muted">Add an exercise to your library to start logging it.</p>}
+            {!pickerSlotId && <label className="mt-4 block text-sm font-bold">Sets<input className="field mt-2 min-h-12" type="number" min="1" max="20" inputMode="numeric" value={newSetCount} onChange={event => setNewSetCount(event.target.value)} /></label>}
+            <div className="workout-picker-actions mt-6 grid gap-3 sm:grid-cols-2"><button type="button" className="button-primary min-h-12" disabled={busy || !selectedExerciseId || Number(newSetCount) < 1 || Number(newSetCount) > 20} onClick={() => { onUpdateMovement(session.id, { slotId: pickerSlotId, exerciseId: selectedExerciseId, sets: Number(newSetCount) }); setPickerOpen(false) }}>{pickerSlotId ? 'Use this exercise' : 'Add and log exercise'}</button><button type="button" className="button-quiet min-h-12" onClick={() => { setPickerOpen(false); onCreateExercise(session.id) }}>Create exercise</button></div>
+          </div>
+        </Modal>
+      )}
     </div>
   )
 }
@@ -1072,6 +1208,9 @@ function SetRow({
   busy,
   disabled,
   onSave,
+  isActiveLogger = false,
+  showRpe = true,
+  showRir = true,
 }: {
   set: WorkoutSet
   kind: ExerciseKind
@@ -1083,6 +1222,9 @@ function SetRow({
   busy: boolean
   disabled: boolean
   onSave: (value: WorkoutSetInput) => void
+  isActiveLogger?: boolean
+  showRpe?: boolean
+  showRir?: boolean
 }) {
   const [weight, setWeight] = useState(set.weightKg?.toString() ?? '')
   const [reps, setReps] = useState(set.reps?.toString() ?? '')
@@ -1113,6 +1255,30 @@ function SetRow({
     completed,
   })
 
+  if (kind === 'cardio' && isActiveLogger)
+    return (
+      <div className={`set-row active-set-row active-cardio-set grid gap-3 rounded-xl p-3 ${set.completed ? 'set-complete' : 'bg-paper'}`}>
+        <div className="set-row-index">{set.order + 1}</div>
+        <label className="text-xs font-semibold text-muted">
+          Duration (seconds)
+          {set.targetDurationSeconds != null && <span className="block font-normal">Target {durationLabel(set.targetDurationSeconds)}</span>}
+          <input className="field mt-1 !bg-surface" type="number" min="0" max="14400" inputMode="numeric" value={duration} onChange={event => setDuration(event.target.value)} disabled={disabled} aria-label={`Duration for set ${set.order + 1} in seconds`} />
+        </label>
+        <div className="active-set-actions">
+          <button type="button" className="button-quiet min-h-12" disabled={busy || disabled} aria-label={`Save set ${set.order + 1}`} onClick={() => onSave(value(set.completed))}>Save</button>
+          <button type="button" className={`min-h-12 rounded-xl px-3 py-2 text-sm font-bold ${set.completed ? 'bg-accent/15 text-accent' : 'bg-accent text-deep'}`} disabled={busy || disabled} onClick={() => onSave(value(!set.completed))}>{set.completed ? '✓ Done' : 'Complete'}</button>
+        </div>
+        <details className="optional-set-details">
+          <summary>Optional interval details</summary>
+          <div className="optional-set-fields">
+            <label className="text-xs font-semibold text-muted">Heart rate (bpm)<input className="field mt-1 !bg-surface" type="number" min="30" max="240" inputMode="numeric" value={heartRate} onChange={event => setHeartRate(event.target.value)} disabled={disabled} /></label>
+            <label className="text-xs font-semibold text-muted">Resistance<input className="field mt-1 !bg-surface" type="number" min="0" max="9999.99" step="0.1" inputMode="decimal" value={resistance} onChange={event => setResistance(event.target.value)} disabled={disabled} /></label>
+            <label className="text-xs font-semibold text-muted">RPM<input className="field mt-1 !bg-surface" type="number" min="0" max="300" step="0.1" inputMode="decimal" value={rpm} onChange={event => setRpm(event.target.value)} disabled={disabled} /></label>
+          </div>
+        </details>
+      </div>
+    )
+
   if (kind === 'cardio')
     return (
       <div
@@ -1133,6 +1299,7 @@ function SetRow({
             type="number"
             min="0"
             max="14400"
+            inputMode="numeric"
             value={duration}
             onChange={(e) => setDuration(e.target.value)}
             disabled={disabled}
@@ -1150,6 +1317,7 @@ function SetRow({
             type="number"
             min="30"
             max="240"
+            inputMode="numeric"
             value={heartRate}
             onChange={(e) => setHeartRate(e.target.value)}
             disabled={disabled}
@@ -1168,6 +1336,7 @@ function SetRow({
             min="0"
             max="9999.99"
             step="0.1"
+            inputMode="decimal"
             value={resistance}
             onChange={(e) => setResistance(e.target.value)}
             disabled={disabled}
@@ -1184,6 +1353,7 @@ function SetRow({
             min="0"
             max="300"
             step="0.1"
+            inputMode="decimal"
             value={rpm}
             onChange={(e) => setRpm(e.target.value)}
             disabled={disabled}
@@ -1211,6 +1381,34 @@ function SetRow({
     )
 
   return (
+    isActiveLogger ? (
+      <div className={`set-row active-set-row grid gap-3 rounded-xl p-3 ${set.completed ? 'set-complete' : 'bg-paper'}`}>
+        <div className="set-row-index">{set.order + 1}</div>
+        <div className="active-set-primary">
+          <label className="text-xs font-semibold text-muted">
+            {kind === 'bodyweight' ? 'Added load (kg)' : 'Weight (kg)'}
+            <input className="field mt-1 !bg-surface" type="number" min="0" max="9999.99" step="0.25" inputMode="decimal" value={weight} onChange={event => setWeight(event.target.value)} disabled={disabled} placeholder={kind === 'bodyweight' ? 'Optional' : undefined} />
+          </label>
+          <label className="text-xs font-semibold text-muted">
+            Reps <span className="font-normal">/ {set.targetReps}</span>
+            <input className="field mt-1 !bg-surface" type="number" min="0" max="1000" step="1" inputMode="numeric" value={reps} onChange={event => setReps(event.target.value)} disabled={disabled} />
+          </label>
+        </div>
+        <div className="active-set-actions">
+          <button type="button" className="button-quiet min-h-12" disabled={busy || disabled} aria-label={`Save set ${set.order + 1}`} onClick={() => onSave(value(set.completed))}>Save</button>
+          <button type="button" className={`min-h-12 rounded-xl px-3 py-2 text-sm font-bold ${set.completed ? 'bg-accent/15 text-accent' : 'bg-accent text-deep'}`} disabled={busy || disabled} onClick={() => onSave(value(!set.completed))}>{set.completed ? '✓ Done' : 'Complete'}</button>
+        </div>
+        <details className="optional-set-details">
+          <summary>Optional effort and tempo</summary>
+          <div className="optional-set-fields">
+            {showRpe && <label className="text-xs font-semibold text-muted">RPE<input className="field mt-1 !bg-surface" type="number" min="1" max="10" step="0.5" inputMode="decimal" value={rpe} onChange={event => setRpe(event.target.value)} disabled={disabled} placeholder="—" /></label>}
+            {showRir && <label className="text-xs font-semibold text-muted">RIR<input className="field mt-1 !bg-surface" type="number" min="0" max="10" step="0.5" inputMode="decimal" value={rir} onChange={event => setRir(event.target.value)} disabled={disabled} placeholder="—" /></label>}
+            <label className="text-xs font-semibold text-muted">Actual tempo<input className="field mt-1 !bg-surface" value={actualTempo} onChange={event => setActualTempo(event.target.value)} disabled={disabled} maxLength={20} placeholder="3-1-1" /></label>
+          </div>
+          {(set.estimatedOneRmKg != null || set.percentageOfOneRm != null) && <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs font-semibold text-muted">{set.percentageOfOneRm != null && <span>{set.percentageOfOneRm}% {oneRepMaxKg ? 'of entered 1RM' : 'of estimated 1RM'}</span>}{set.estimatedOneRmKg != null && <span>Estimated 1RM: {set.estimatedOneRmKg} kg</span>}</div>}
+        </details>
+      </div>
+    ) : (
     <div
       className={`set-row grid grid-cols-[28px_1fr_1fr] items-end gap-2 rounded-xl p-3 sm:grid-cols-[36px_repeat(5,minmax(62px,1fr))_auto] ${set.completed ? 'set-complete' : 'bg-paper'}`}
     >
@@ -1317,6 +1515,118 @@ function SetRow({
         </div>
       )}
     </div>
+    )
+  )
+}
+
+function WorkoutPreviousPerformance({
+  exercise,
+  performance,
+  loading,
+}: {
+  exercise: WorkoutSession['exercises'][number]
+  performance: WorkoutPerformance['exercises'][number] | null
+  loading: boolean
+}) {
+  const [selectedPoint, setSelectedPoint] = useState<number | null>(null)
+  const targetReps = exercise.sets.find(set => !set.completed)?.targetReps ?? exercise.sets[0]?.targetReps ?? 0
+  const latest = performance?.sessions[0]
+  const best = performance?.bestByReps.find(item => item.reps === targetReps)
+  const exactLastSet = latest?.sets.filter(set => set.reps === targetReps).at(-1)
+  const fallbackLastSet = latest?.sets.filter(set => set.reps != null).at(-1)
+  const lastSet = exactLastSet ?? fallbackLastSet
+  const trendPoints = performance && performance.kind !== 'cardio' && targetReps > 0
+    ? performance.sessions.slice().reverse().flatMap((session) => {
+      const matching = session.sets.filter(set => set.reps === targetReps && set.weightKg != null)
+      if (matching.length === 0) return []
+      const point = matching.at(-1)!
+      return [{ date: session.date, reps: targetReps, weightKg: point.weightKg! }]
+    })
+    : []
+
+  let lastLabel = ''
+  if (performance?.kind === 'cardio') {
+    if (latest) {
+      const intervals = latest.sets.length
+      const seconds = latest.sets.reduce((total, set) => total + (set.durationSeconds ?? 0), 0)
+      lastLabel = `Last: ${intervals} ${intervals === 1 ? 'interval' : 'intervals'} · ${durationLabel(seconds)}`
+    } else lastLabel = 'No previous cardio session'
+  } else if (latest && lastSet) {
+    const loadLabel = performance?.kind === 'bodyweight'
+      ? lastSet.weightKg == null || lastSet.weightKg === 0 ? 'bodyweight only' : `bodyweight + ${lastSet.weightKg} kg`
+      : lastSet.weightKg == null ? 'load not recorded' : `${lastSet.weightKg} kg`
+    lastLabel = `Last: ${loadLabel} × ${lastSet.reps}${exactLastSet ? '' : ' (different reps)'}`
+  } else if (!loading && !performance?.sessions.length) {
+    lastLabel = 'No previous sets recorded'
+  }
+
+  const maxLoad = Math.max(1, ...trendPoints.map(point => point.weightKg))
+  const chartPoints = trendPoints.map((point, index) => ({
+    ...point,
+    x: trendPoints.length === 1 ? 120 : 8 + index * (224 / (trendPoints.length - 1)),
+    y: 46 - point.weightKg / maxLoad * 38,
+  }))
+  const line = chartPoints.map(point => `${point.x},${point.y}`).join(' ')
+  const selected = selectedPoint == null ? null : trendPoints[selectedPoint]
+
+  return (
+    <div className="workout-previous-performance" aria-live="polite">
+      <p className="performance-summary">
+        {loading ? 'Loading previous performance…' : lastLabel || (performance ? 'No previous sets recorded' : 'Previous performance unavailable')}
+        {best && <span> · Best @{targetReps}: {performance?.kind === 'bodyweight' ? best.weightKg === 0 ? 'bodyweight only' : `+${best.weightKg} kg added` : `${best.weightKg} kg`}</span>}
+      </p>
+      {performance?.kind !== 'cardio' && performance && (
+        <details className="mini-trend">
+          <summary>Show {targetReps}-rep trend</summary>
+          {trendPoints.length === 0 ? (
+            <p className="mini-trend-empty">No completed sets at {targetReps} reps yet.</p>
+          ) : (
+            <>
+              <svg className="mini-trend-chart" viewBox="0 0 240 52" role="img" aria-label={`Weight trend for completed ${targetReps}-rep sets`}>
+                {chartPoints.length > 1 && <polyline points={line} fill="none" stroke="currentColor" strokeWidth="2" vectorEffect="non-scaling-stroke" />}
+                {chartPoints.map((point, index) => <circle key={`${point.date}:${index}`} cx={point.x} cy={point.y} r="3.5" fill="currentColor" />)}
+              </svg>
+              <div className="mini-trend-points">
+                {trendPoints.map((point, index) => (
+                  <button type="button" key={`${point.date}:${index}`} aria-pressed={selectedPoint === index} aria-label={`${dateLabel(point.date)}: ${point.weightKg} kilograms by ${point.reps} reps`} onClick={() => setSelectedPoint(index)}>
+                    {new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(new Date(`${point.date}T12:00:00`))}
+                  </button>
+                ))}
+              </div>
+              {selected && <p className="mini-trend-selection">{dateLabel(selected.date)} · {performance.kind === 'bodyweight' ? selected.weightKg === 0 ? 'bodyweight only' : `bodyweight + ${selected.weightKg} kg` : `${selected.weightKg} kg`} × {selected.reps} reps</p>}
+            </>
+          )}
+        </details>
+      )}
+    </div>
+  )
+}
+
+function WorkoutLoggingSettingsPage({
+  settings,
+  busy,
+  onSave,
+}: {
+  settings: WorkoutLoggingSettings
+  busy: boolean
+  onSave: (settings: WorkoutLoggingSettings) => Promise<void>
+}) {
+  return (
+    <section className="card workout-settings-card">
+      <p className="eyebrow">WORKOUT LOGGER</p>
+      <h2 className="mt-2 text-xl font-black">Optional effort fields</h2>
+      <p className="mt-2 max-w-2xl text-sm leading-6 text-muted">Choose which fields appear while logging sets. Hiding a field keeps its saved values in your workout history and training review.</p>
+      <div className="workout-setting-list">
+        <label className="workout-setting-row">
+          <span><strong>RPE</strong><small>Rate of perceived exertion</small></span>
+          <input type="checkbox" role="switch" aria-label="Show RPE while logging" checked={settings.showRpe} disabled={busy} onChange={event => void onSave({ ...settings, showRpe: event.target.checked })} />
+        </label>
+        <label className="workout-setting-row">
+          <span><strong>RIR</strong><small>Repetitions in reserve</small></span>
+          <input type="checkbox" role="switch" aria-label="Show RIR while logging" checked={settings.showRir} disabled={busy} onChange={event => void onSave({ ...settings, showRir: event.target.checked })} />
+        </label>
+      </div>
+    </section>
   )
 }
 
@@ -1488,319 +1798,6 @@ function RoutinesPage({
           </div>
         </div>
       ))}
-    </div>
-  )
-}
-
-function trainingDateLabel(value: string) {
-  const date = new Date(`${value.slice(0, 10)}T12:00:00`)
-  return new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' }).format(date)
-}
-
-function decimalLabel(value: number | null, digits = 1) {
-  return value == null
-    ? '—'
-    : value.toLocaleString(undefined, { maximumFractionDigits: digits })
-}
-
-function TrainingReviewPage({ review }: { review: TrainingReview }) {
-  const [summary, setSummary] = useState('')
-  const [summaryBusy, setSummaryBusy] = useState(false)
-  const [summaryError, setSummaryError] = useState('')
-  const maxWeeklySets = Math.max(1, ...review.weeks.map((week) => week.sets))
-  const compared = [
-    {
-      label: 'Completed sessions',
-      current: review.current.workouts,
-      previous: review.previous.workouts,
-      suffix: '',
-    },
-    {
-      label: 'Completed sets',
-      current: review.current.sets,
-      previous: review.previous.sets,
-      suffix: '',
-    },
-    {
-      label: 'Training time',
-      current: Math.round(review.current.durationSeconds / 60),
-      previous: Math.round(review.previous.durationSeconds / 60),
-      suffix: ' min',
-    },
-    {
-      label: 'Average session rating',
-      current: review.current.averageRating,
-      previous: review.previous.averageRating,
-      suffix: ' / 5',
-    },
-    {
-      label: 'Average set RPE',
-      current: review.current.averageRpe,
-      previous: review.previous.averageRpe,
-      suffix: '',
-    },
-  ]
-  const tonnageDifference = review.current.tonnageKg == null || review.previous.tonnageKg == null
-    ? null
-    : review.current.tonnageKg - review.previous.tonnageKg
-
-  async function writeSummary() {
-    setSummaryBusy(true)
-    setSummaryError('')
-    try {
-      const result = await request<TrainingReviewSummary>(
-        '/api/training-review/summary',
-        { method: 'POST' },
-      )
-      setSummary(result.summary)
-    } catch {
-      setSummaryError(
-        'The AI service is unavailable right now. Your computed review is still here.',
-      )
-    } finally {
-      setSummaryBusy(false)
-    }
-  }
-
-  return (
-    <div className="space-y-5">
-      <section className="card p-5 md:p-6">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <p className="eyebrow">Four-week comparison</p>
-            <h2 className="mt-2 text-2xl font-black">Your training, in context</h2>
-            <p className="mt-2 text-sm text-muted">
-              {trainingDateLabel(review.current.from)}–{trainingDateLabel(review.current.to)}
-              {' '}compared with the previous 28 days. Excluded sessions are left out.
-            </p>
-          </div>
-          <div className="rounded-xl bg-paper px-4 py-3 text-right">
-            <p className="text-xs font-semibold text-muted">Current period</p>
-            <p className="mt-1 text-sm font-bold">
-              {review.current.workouts} {review.current.workouts === 1 ? 'session' : 'sessions'}
-            </p>
-          </div>
-        </div>
-        <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {compared.map((metric) => {
-            const difference = metric.current == null || metric.previous == null
-              ? null
-              : metric.current - metric.previous
-            return (
-              <div key={metric.label} className="rounded-xl bg-paper p-4">
-                <p className="text-xs font-semibold text-muted">{metric.label}</p>
-                <p className="mt-2 text-2xl font-black">
-                  {decimalLabel(metric.current)}{metric.current == null ? '' : metric.suffix}
-                </p>
-                <p className="mt-1 text-xs text-muted">
-                  {difference == null
-                    ? 'No earlier readings to compare'
-                    : `${difference > 0 ? '+' : ''}${decimalLabel(difference)}${metric.suffix} vs previous 28 days`}
-                </p>
-              </div>
-            )
-          })}
-          <div className="rounded-xl bg-paper p-4">
-            <p className="text-xs font-semibold text-muted">Completed training volume</p>
-            <p className="mt-2 text-2xl font-black">
-              {review.current.tonnageKg == null
-                ? '—'
-                : `${decimalLabel(review.current.tonnageKg)} kg`}
-            </p>
-            <p className="mt-1 text-xs text-muted">
-              {review.current.tonnageKg == null
-                ? review.current.tonnageComplete
-                  ? 'No strength or bodyweight sets recorded in this period'
-                  : 'Some completed sets are missing load or rep data'
-                : tonnageDifference == null
-                  ? 'Completed strength and bodyweight sets; earlier volume is incomplete'
-                  : `${tonnageDifference > 0 ? '+' : ''}${decimalLabel(tonnageDifference)} kg vs previous 28 days`}
-            </p>
-          </div>
-        </div>
-      </section>
-
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1.2fr)_minmax(300px,.8fr)]">
-        <section className="card p-5 md:p-6">
-          <p className="eyebrow">Eight-week history</p>
-          <h2 className="mt-2 text-xl font-black">Completed sets</h2>
-          <div className="mt-5 grid h-48 grid-cols-8 items-end gap-2" role="img" aria-label="Completed sets across the last eight weeks">
-            {review.weeks.map((week) => (
-              <div key={week.from} className="flex h-full min-w-0 flex-col items-center justify-end gap-2">
-                <span className="text-[10px] font-semibold text-muted">{week.sets || ''}</span>
-                <div className="flex h-36 w-full items-end rounded-t-md bg-paper">
-                  <div
-                    className="w-full rounded-t-md bg-lime"
-                    style={{ height: `${week.sets ? Math.max(5, week.sets / maxWeeklySets * 100) : 0}%` }}
-                    title={`${week.sets} work sets, ${week.workouts} sessions`}
-                  />
-                </div>
-                <span className="text-[10px] text-muted">{trainingDateLabel(week.from)}</span>
-              </div>
-            ))}
-          </div>
-          <p className="mt-3 text-xs text-muted">Each bar covers seven days; labels mark the start date.</p>
-        </section>
-
-        <section className="card p-5 md:p-6">
-          <p className="eyebrow">Recorded exercise types</p>
-          <h2 className="mt-2 text-xl font-black">Set mix</h2>
-          <p className="mt-2 text-sm text-muted">
-            Based on LIFT’s strength, bodyweight, and cardio classifications. It does not represent muscle-group balance.
-          </p>
-          {review.movementMix.length ? (
-            <div className="mt-5 space-y-4">
-              {review.movementMix.map((item) => (
-                <div key={item.kind}>
-                  <div className="mb-1 flex justify-between text-sm">
-                    <span className="font-semibold capitalize">{item.kind}</span>
-                    <span className="text-muted">{item.sets} sets · {decimalLabel(item.sharePercent)}%</span>
-                  </div>
-                  <div className="h-2 overflow-hidden rounded-full bg-paper">
-                    <div className="h-full rounded-full bg-lime" style={{ width: `${item.sharePercent}%` }} />
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <p className="mt-6 rounded-xl bg-paper p-4 text-sm text-muted">Completed sets will appear here.</p>
-          )}
-        </section>
-      </div>
-
-      <section className="card p-5 md:p-6">
-        <p className="eyebrow">Evidence from your sessions</p>
-        <h2 className="mt-2 text-xl font-black">Changes worth a closer look</h2>
-        <p className="mt-2 text-sm text-muted">
-          These are signals in the logged data, not a judgement about whether a session was good or bad.
-        </p>
-        {review.signals.length ? (
-          <div className="mt-5 grid gap-3 lg:grid-cols-2">
-            {review.signals.map((signal) => (
-              <article key={signal.id} className="rounded-xl bg-paper p-4">
-                <p className="text-xs font-semibold uppercase tracking-wide text-lime">{signal.exerciseName}</p>
-                <h3 className="mt-2 font-bold">{signal.title}</h3>
-                <p className="mt-1 text-sm text-muted">{signal.detail}</p>
-                <ul className="mt-3 space-y-1 text-xs text-muted">
-                  {signal.evidence.map((item) => <li key={item}>• {item}</li>)}
-                </ul>
-              </article>
-            ))}
-          </div>
-        ) : (
-          <p className="mt-5 rounded-xl bg-paper p-4 text-sm text-muted">
-            No repeated-performance or matched-effort signals were found in the last eight weeks.
-          </p>
-        )}
-      </section>
-
-      <section className="card p-5 md:p-6">
-        <p className="eyebrow">Exact exercise variations</p>
-        <h2 className="mt-2 text-xl font-black">Recent performance</h2>
-        <p className="mt-2 text-sm text-muted">
-          Variations are kept separate, so a machine press and a cable press have independent histories.
-        </p>
-        {review.exerciseTrends.length ? (
-          <div className="mt-5 grid gap-4 xl:grid-cols-2">
-            {review.exerciseTrends.map((trend) => {
-              const points = trend.observations
-              const hasEstimate = points.some((point) => point.estimatedOneRmKg != null)
-              const hasLoad = points.some((point) => point.bestLoadKg != null)
-              const valueFor = (point: (typeof points)[number]) => hasEstimate
-                ? point.estimatedOneRmKg
-                : hasLoad ? point.bestLoadKg : point.totalDurationSeconds
-              const values = points.map(valueFor).filter((value): value is number => value != null)
-              const low = Math.min(...values)
-              const high = Math.max(...values)
-              const chartPoints = points.flatMap((point, index) => {
-                const value = valueFor(point)
-                if (value == null) return []
-                return [{
-                  point,
-                  x: points.length === 1 ? 160 : 12 + index / (points.length - 1) * 296,
-                  y: high === low ? 45 : 78 - ((value - low) / (high - low)) * 62,
-                }]
-              })
-              const path = chartPoints.map((point, index) => `${index ? 'L' : 'M'} ${point.x} ${point.y}`).join(' ')
-              return (
-                <article key={trend.variationKey} className="rounded-xl bg-paper p-4">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div>
-                      <p className="text-xs font-semibold uppercase tracking-wide text-lime">{trend.kind} · exact variation</p>
-                      <h3 className="mt-1 font-bold">{trend.name}</h3>
-                    </div>
-                    <span className="text-xs text-muted">{points.length} sessions</span>
-                  </div>
-                  {chartPoints.length > 0 && (
-                    <div className="mt-3 rounded-lg bg-[#191d1f] px-2 py-1">
-                      <p className="px-2 pt-2 text-[10px] text-muted">
-                        {hasEstimate ? 'Estimated 1RM (kg)' : hasLoad ? 'Best load (kg)' : 'Duration (seconds)'}
-                      </p>
-                      <svg viewBox="0 0 320 90" className="h-20 w-full" role="img" aria-label={`${trend.name} recent trend`}>
-                        <path d={path} fill="none" stroke="#c4f563" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
-                        {chartPoints.map(({ point, x, y }, index) => (
-                          <circle key={`${point.date}-${index}`} cx={x} cy={y} r="4" fill="#c4f563">
-                            <title>{`${trainingDateLabel(point.date)}: ${decimalLabel(valueFor(point))}`}</title>
-                          </circle>
-                        ))}
-                      </svg>
-                    </div>
-                  )}
-                  <ol className="mt-3 space-y-2">
-                    {[...points].reverse().map((point, index) => (
-                      <li key={`${point.date}-${index}`} className="flex flex-wrap justify-between gap-x-3 text-xs">
-                        <span className="font-semibold">{trainingDateLabel(point.date)}</span>
-                        <span className="text-right text-muted">
-                          {point.bestLoadKg == null ? '' : `${decimalLabel(point.bestLoadKg)} kg`}
-                          {point.bestSetReps == null ? '' : ` × ${point.bestSetReps} reps`}
-                          {point.estimatedOneRmKg == null ? '' : ` · est. 1RM ${decimalLabel(point.estimatedOneRmKg)} kg`}
-                          {point.averageRpe == null ? '' : ` · RPE ${decimalLabel(point.averageRpe)}`}
-                          {trend.kind === 'cardio' && point.totalDurationSeconds ? ` · ${point.totalDurationSeconds}s` : ''}
-                        </span>
-                      </li>
-                    ))}
-                  </ol>
-                </article>
-              )
-            })}
-          </div>
-        ) : (
-          <p className="mt-5 rounded-xl bg-paper p-4 text-sm text-muted">
-            Log completed sessions to build exercise trends. The review covers the last eight weeks.
-          </p>
-        )}
-      </section>
-
-      <section className="card p-5 md:p-6">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <p className="eyebrow">Optional AI summary</p>
-            <h2 className="mt-2 text-xl font-black">Write my training review</h2>
-            <p className="mt-2 max-w-2xl text-sm text-muted">
-              On request, Cloudflare AI summarizes the computed metrics and signals above. LIFT sends no workout notes, account details, or set-by-set logs. Cloudflare says standard inference requests are not retained after processing or used to train models.
-            </p>
-          </div>
-          <button
-            className="button-primary"
-            onClick={writeSummary}
-            disabled={!review.aiSummaryAvailable || summaryBusy}
-          >
-            {summaryBusy ? 'Writing review…' : 'Write my training review'}
-          </button>
-        </div>
-        {!review.aiSummaryAvailable && (
-          <p className="mt-4 rounded-xl bg-paper p-4 text-sm text-muted">
-            The computed review works now. The optional summary becomes available when Cloudflare Workers AI is configured for this environment.
-          </p>
-        )}
-        {summaryError && <p role="alert" className="mt-4 text-sm text-red-300">{summaryError}</p>}
-        {summary && (
-          <div className="mt-5 rounded-xl bg-paper p-4" aria-live="polite">
-            <p className="text-xs font-semibold uppercase tracking-wide text-lime">Based on the review data above</p>
-            <p className="mt-2 whitespace-pre-line text-sm leading-6">{summary}</p>
-          </div>
-        )}
-      </section>
     </div>
   )
 }
@@ -2504,7 +2501,7 @@ function SessionComparisonPanel({ history }: { history: WorkoutSession[] }) {
                 {comparable.map((session) => (
                   <option value={session.id} key={session.id}>
                     {session.name} ·{' '}
-                    {dateLabel(session.completedAt ?? session.startedAt)}
+                    {dateLabel(session.workoutDate ?? session.completedAt ?? session.startedAt)}
                   </option>
                 ))}
               </select>
@@ -2520,7 +2517,7 @@ function SessionComparisonPanel({ history }: { history: WorkoutSession[] }) {
                 {rightChoices.map((session) => (
                   <option value={session.id} key={session.id}>
                     {session.name} ·{' '}
-                    {dateLabel(session.completedAt ?? session.startedAt)}
+                    {dateLabel(session.workoutDate ?? session.completedAt ?? session.startedAt)}
                   </option>
                 ))}
               </select>
@@ -2532,7 +2529,7 @@ function SessionComparisonPanel({ history }: { history: WorkoutSession[] }) {
                 {[left, right].map((session) => (
                   <div className="rounded-xl bg-paper p-4" key={session.id}>
                     <p className="text-xs font-semibold text-muted">
-                      {dateLabel(session.completedAt ?? session.startedAt)}
+                      {dateLabel(session.workoutDate ?? session.completedAt ?? session.startedAt)}
                     </p>
                     <p className="mt-1 font-black">{session.name}</p>
                     <p className="mt-2 text-xs text-muted">
@@ -2636,7 +2633,7 @@ function SessionComparisonPanel({ history }: { history: WorkoutSession[] }) {
   )
 }
 
-function HistoryPage({ history, onRefresh }: { history: WorkoutSession[]; onRefresh: () => Promise<void> }) {
+function HistoryPage({ history, exerciseLibrary, onRefresh, focusedSessionId }: { history: WorkoutSession[]; exerciseLibrary: ExerciseDefinition[]; onRefresh: () => Promise<void>; focusedSessionId: string | null }) {
   const [editing, setEditing] = useState<WorkoutSession | null>(null)
   const [historyError, setHistoryError] = useState('')
   const [historyBusy, setHistoryBusy] = useState(false)
@@ -2681,11 +2678,11 @@ function HistoryPage({ history, onRefresh }: { history: WorkoutSession[]; onRefr
         {history.length ? (
           <div className="space-y-3">
             {history.map((session) => (
-              <details className="card history-card group p-5" key={session.id}>
+              <details className="card history-card group p-5" key={session.id} open={session.id === focusedSessionId}>
                 <summary className="flex cursor-pointer list-none items-center justify-between gap-3">
                   <div>
                     <p className="text-xs font-semibold text-muted">
-                      {dateLabel(session.completedAt!)}
+                      {sessionDate(session).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}
                     </p>
                     <h3 className="mt-1 text-lg font-black">{session.name}</h3>{session.excludedFromStats && <p className="text-xs text-muted">Excluded from progress and statistics</p>}
                     <p className="mt-1 text-sm text-muted">
@@ -2743,18 +2740,22 @@ function HistoryPage({ history, onRefresh }: { history: WorkoutSession[]; onRefr
         )}
       </div>
       <ActivityCalendar history={history.filter(session => !session.excludedFromStats)} />
-      {editing && <HistoryEditor session={editing} onClose={() => setEditing(null)} onRefresh={onRefresh} />}
+      {editing && <HistoryEditor session={editing} exerciseLibrary={exerciseLibrary} onClose={() => setEditing(null)} onRefresh={onRefresh} />}
     </div>
   )
 }
 
-function HistoryEditor({ session, onClose, onRefresh }: { session: WorkoutSession; onClose: () => void; onRefresh: () => Promise<void> }) {
+function HistoryEditor({ session, exerciseLibrary, onClose, onRefresh }: { session: WorkoutSession; exerciseLibrary: ExerciseDefinition[]; onClose: () => void; onRefresh: () => Promise<void> }) {
   const [current, setCurrent] = useState(session)
   const [name, setName] = useState(session.name)
   const [notes, setNotes] = useState(session.notes)
   const [note, setNote] = useState(session.ratingNote)
   const [rating, setRating] = useState(session.rating?.toString() ?? '')
   const [excluded, setExcluded] = useState(session.excludedFromStats)
+  const initialDate = sessionDate(session)
+  const [workoutDate, setWorkoutDate] = useState(session.workoutDate ?? `${initialDate.getFullYear()}-${String(initialDate.getMonth() + 1).padStart(2, '0')}-${String(initialDate.getDate()).padStart(2, '0')}`)
+  const [newExerciseId, setNewExerciseId] = useState('')
+  const [newSetCount, setNewSetCount] = useState('3')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   async function saveSet(id: string, value: WorkoutSetInput) {
@@ -2765,15 +2766,31 @@ function HistoryEditor({ session, onClose, onRefresh }: { session: WorkoutSessio
   }
   async function changeChoice(exercise: WorkoutSession['exercises'][number], exerciseId: string) {
     if (exercise.exerciseId === exerciseId) return
-    if (!window.confirm('Changing the exercise clears its saved sets. Continue?')) return
+    const hasLoggedValues = exercise.sets.some(set => set.completed || set.weightKg !== null || set.reps !== null || set.rpe !== null || set.rir !== null || set.actualTempo !== null || set.durationSeconds !== null || set.heartRateBpm !== null || set.resistanceLevel !== null || set.rpm !== null)
+    const confirmCorrection = hasLoggedValues && window.confirm(`Keep all ${exercise.sets.filter(set => set.completed).length} saved sets and attribute them to this corrected exercise?`)
+    if (hasLoggedValues && !confirmCorrection) return
     setBusy(true); setError('')
-    try { setCurrent(await request<WorkoutSession>(`/api/sessions/${session.id}/exercises/${exercise.id}/choice`, { method: 'PUT', body: json({ exerciseId, clearLoggedSets: true }) })); await onRefresh() }
-    catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not change exercise.') }
+    try {
+      setCurrent(await request<WorkoutSession>(`/api/sessions/${session.id}/exercises`, { method: 'POST', body: json({ slotId: exercise.id, exerciseId, confirmCorrection }) }))
+      await onRefresh()
+    }
+    catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not correct exercise.') }
+    finally { setBusy(false) }
+  }
+  async function addExercise() {
+    if (!newExerciseId) return
+    setBusy(true); setError('')
+    try {
+      setCurrent(await request<WorkoutSession>(`/api/sessions/${session.id}/exercises`, { method: 'POST', body: json({ slotId: null, exerciseId: newExerciseId, sets: Number(newSetCount) }) }))
+      await onRefresh()
+      setNewExerciseId('')
+    }
+    catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not add exercise.') }
     finally { setBusy(false) }
   }
   async function save(event: FormEvent) {
     event.preventDefault(); setBusy(true); setError('')
-    try { await request<null>(`/api/sessions/${session.id}/history`, { method: 'PUT', body: json({ name, notes, rating: rating ? Number(rating) : null, note, excludedFromStats: excluded }) }); await onRefresh(); onClose() }
+    try { await request<null>(`/api/sessions/${session.id}/history`, { method: 'PUT', body: json({ name, notes, rating: rating ? Number(rating) : null, note, excludedFromStats: excluded, workoutDate }) }); await onRefresh(); onClose() }
     catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save workout.') }
     finally { setBusy(false) }
   }
@@ -2781,11 +2798,13 @@ function HistoryEditor({ session, onClose, onRefresh }: { session: WorkoutSessio
     <div className="flex justify-between gap-4"><h2>Edit workout</h2><button type="button" aria-label="Close" onClick={onClose}><Icon name="close" /></button></div>
     {error && <p role="alert" className="error-banner mt-5">{error}</p>}
     <label className="mt-5 block">Workout name<input className="field mt-2" value={name} onChange={e => setName(e.target.value)} required maxLength={100} /></label>
+    <label className="mt-4 block">Workout date<input className="field mt-2 min-h-12" type="date" value={workoutDate} max={localDateInput()} onChange={e => setWorkoutDate(e.target.value)} required /></label>
     <label className="mt-4 block">Notes<textarea className="field mt-2" value={notes} maxLength={2000} onChange={e => setNotes(e.target.value)} /></label>
     <div className="mt-4 grid gap-3 sm:grid-cols-2"><label>Rating<select className="field mt-2" value={rating} onChange={e => setRating(e.target.value)}><option value="">No rating</option>{[1,2,3,4,5].map(n => <option key={n} value={n}>{n} / 5</option>)}</select></label><label>Reflection<input className="field mt-2" maxLength={500} value={note} onChange={e => setNote(e.target.value)} /></label></div>
     <label className="mt-5 flex items-center gap-3"><input type="checkbox" checked={!excluded} onChange={e => setExcluded(!e.target.checked)} /> Include this workout in progress and statistics</label>
     <p className="mt-5 text-sm text-muted">Save each set individually. Changes to sets take effect immediately.</p>
-    {current.exercises.map(exercise => <section key={exercise.id} className="mt-5"><h3 className="mb-3 font-bold">{exercise.slotName}</h3>{exercise.options.filter(option => option.exerciseId).length > 1 && <label className="mb-3 block text-sm">Exercise choice<select className="field mt-2" value={exercise.exerciseId ?? ""} disabled={busy} onChange={e => changeChoice(exercise, e.target.value)}><option value="" disabled>{exercise.name}</option>{exercise.options.filter(option => option.exerciseId).map(option => <option key={option.id} value={option.exerciseId!}>{option.name}</option>)}</select></label>}<div className="workout-exercise space-y-2">{exercise.sets.map(set => <SetRow key={`${set.id}:${set.weightKg}:${set.reps}:${set.completed}:${set.durationSeconds}`} set={set} kind={exercise.kind} oneRepMaxKg={exercise.oneRepMaxKg} targetHeartRateMin={exercise.targetHeartRateMin} targetHeartRateMax={exercise.targetHeartRateMax} targetResistanceLevel={exercise.targetResistanceLevel} targetRpm={exercise.targetRpm} busy={busy} disabled={false} onSave={value => saveSet(set.id, value)} />)}</div></section>)}
+    <section className="mt-6 rounded-xl border border-line p-4"><h3 className="font-bold">Add a missed exercise</h3><label className="mt-3 block text-sm">Exercise<select className="field mt-2 min-h-12" value={newExerciseId} onChange={e => setNewExerciseId(e.target.value)}><option value="">Choose from your library</option>{exerciseLibrary.map(exercise => <option key={exercise.id} value={exercise.id}>{exercise.name}</option>)}</select></label><label className="mt-3 block text-sm">Sets<input className="field mt-2 min-h-12" type="number" inputMode="numeric" min="1" max="20" value={newSetCount} onChange={e => setNewSetCount(e.target.value)} /></label><button type="button" className="button-accent mt-4 min-h-12 w-full sm:w-auto" disabled={busy || !newExerciseId || Number(newSetCount) < 1 || Number(newSetCount) > 20} onClick={addExercise}>Add exercise</button></section>
+    {current.exercises.map(exercise => <section key={exercise.id} className="mt-5"><h3 className="mb-3 font-bold">{exercise.name}{exercise.skipped ? ' · skipped' : ''}</h3>{!exercise.skipped && <label className="mb-3 block text-sm">Correct exercise<select className="field mt-2 min-h-12" value={exercise.exerciseId ?? ""} disabled={busy} onChange={e => changeChoice(exercise, e.target.value)}><option value="" disabled>{exercise.name}</option>{exerciseLibrary.filter(option => option.kind === exercise.kind).map(option => <option key={option.id} value={option.id}>{option.name}</option>)}</select></label>}<div className="workout-exercise space-y-2">{exercise.sets.map(set => <SetRow key={`${set.id}:${set.weightKg}:${set.reps}:${set.completed}:${set.durationSeconds}`} set={set} kind={exercise.kind} oneRepMaxKg={exercise.oneRepMaxKg} targetHeartRateMin={exercise.targetHeartRateMin} targetHeartRateMax={exercise.targetHeartRateMax} targetResistanceLevel={exercise.targetResistanceLevel} targetRpm={exercise.targetRpm} busy={busy} disabled={false} onSave={value => saveSet(set.id, value)} />)}</div></section>)}
     <div className="mt-8 flex justify-end gap-3 border-t border-line pt-5"><button type="button" className="button-quiet" onClick={onClose}>Close</button><button className="button-primary" disabled={busy}>Save workout</button></div>
   </form></Modal>
 }
