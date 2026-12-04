@@ -1077,6 +1077,10 @@ public sealed class WorkoutFlowTests
         Assert.Equal(5, point.GetProperty("totalReps").GetInt32());
         Assert.Equal(98.6m, point.GetProperty("estimatedOneRmKg").GetDecimal());
         Assert.Equal(400m, point.GetProperty("volumeKg").GetDecimal());
+        var progressSet = point.GetProperty("sets")[0];
+        Assert.Equal(80m, progressSet.GetProperty("weightKg").GetDecimal());
+        Assert.Equal(5, progressSet.GetProperty("reps").GetInt32());
+        Assert.Equal("total", progressSet.GetProperty("weightBasis").GetString());
     }
 
     [Fact]
@@ -1522,6 +1526,10 @@ public sealed class WorkoutFlowTests
         Assert.Equal("perSide", progress.GetProperty("weightBasis").GetString());
         Assert.Equal(30m, progress.GetProperty("points")[0].GetProperty("bestLoadKg").GetDecimal());
         Assert.Equal(600m, progress.GetProperty("points")[0].GetProperty("volumeKg").GetDecimal());
+        var progressSet = progress.GetProperty("points")[0].GetProperty("sets")[0];
+        Assert.Equal(30m, progressSet.GetProperty("weightKg").GetDecimal());
+        Assert.Equal(10, progressSet.GetProperty("reps").GetInt32());
+        Assert.Equal("perSide", progressSet.GetProperty("weightBasis").GetString());
         var review = await alice.GetFromJsonAsync<JsonElement>("/api/training-review");
         var trend = review.GetProperty("exerciseTrends").EnumerateArray()
             .Single(item => item.GetProperty("exerciseId").GetString() == dumbbellPress.GetProperty("id").GetString());
@@ -1547,6 +1555,11 @@ public sealed class WorkoutFlowTests
             .Single(item => item.GetProperty("exerciseId").GetString() == landmineId).GetProperty("sets")[0];
         Assert.Equal(60m, oldLandmineSet.GetProperty("weightKg").GetDecimal());
         Assert.Equal("total", oldLandmineSet.GetProperty("weightBasis").GetString());
+        var addedPlatesProgress = await alice.GetFromJsonAsync<JsonElement>($"/api/exercises/{landmineId}/progress");
+        Assert.Empty(addedPlatesProgress.GetProperty("points").EnumerateArray());
+        var oldBasisHistory = addedPlatesProgress.GetProperty("history")[0].GetProperty("sets")[0];
+        Assert.Equal(60m, oldBasisHistory.GetProperty("weightKg").GetDecimal());
+        Assert.Equal("total", oldBasisHistory.GetProperty("weightBasis").GetString());
 
         var nextWorkout = await StartWorkout(alice, routineId);
         var nextLandmine = nextWorkout.GetProperty("exercises").EnumerateArray()
