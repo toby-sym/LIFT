@@ -1,11 +1,11 @@
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { AppShell } from '../components/AppShell'
+import { AppShell, type Page } from '../components/AppShell'
 
-function renderAppShell(version?: string) {
+function renderAppShell(version?: string, page: Page = 'today') {
   return render(
     <AppShell
-      page="today"
+      page={page}
       email="test@example.test"
       hasActive={false}
       busy={false}
@@ -35,5 +35,13 @@ describe('application version label', () => {
     expect(screen.getByLabelText('Application version').textContent).toBe(
       '1.0.0',
     )
+  })
+})
+
+describe('focused training data pages', () => {
+  it.each(['progress', 'review'] as const)('hides the unrelated New routine action on %s', page => {
+    renderAppShell(undefined, page)
+
+    expect(screen.queryByRole('button', { name: /New routine/ })).toBeNull()
   })
 })

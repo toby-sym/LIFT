@@ -248,6 +248,11 @@ export type ExerciseProgress = {
     estimatedOneRmKg: number | null
     volumeKg: number | null
     volumeComplete: boolean
+    sets: { reps: number | null; weightKg: number | null; weightBasis: ExerciseWeightBasis }[]
+  }[]
+  history: {
+    date: string
+    sets: { reps: number | null; weightKg: number | null; weightBasis: ExerciseWeightBasis }[]
   }[]
 }
 
