@@ -249,7 +249,7 @@ export function ReviewChatPage({ onOpenEvidence }: ReviewChatProps) {
               <SnapshotMetric label="Training time" value={duration(snapshot.current.durationSeconds)} previous={duration(snapshot.previous.durationSeconds)} />
               <SnapshotMetric label="Tonnage" value={snapshot.current.tonnageKg == null ? '—' : `${amount(snapshot.current.tonnageKg)} kg`} previous={snapshot.previous.tonnageKg == null ? '—' : `${amount(snapshot.previous.tonnageKg)} kg`} />
             </div>
-            <p className="mt-3 text-xs text-muted">Compared with the previous {Math.round((new Date(`${activeRange.endDate}T12:00:00`).getTime() - new Date(`${activeRange.startDate}T12:00:00`).getTime()) / 86400000) + 1} days. {snapshot.current.tonnageKg == null && !snapshot.current.tonnageComplete ? 'Tonnage is incomplete because some completed sets lack load or reps.' : ''}</p>
+            <p className="mt-3 text-xs text-muted">Compared with the previous {Math.round((new Date(`${activeRange.endDate}T12:00:00`).getTime() - new Date(`${activeRange.startDate}T12:00:00`).getTime()) / 86400000) + 1} days. {snapshot.current.tonnageKg == null && !snapshot.current.tonnageComplete ? 'Tonnage is incomplete when loads or reps are missing, or an added-plates-only load cannot represent the full movement. Per-side sets count both sides.' : ''}</p>
             {snapshot.planComparisons.length > 0 && (
               <div className="mt-4 border-t border-line pt-3">
                 <h4 className="text-sm font-bold">Plan and logged activity</h4>

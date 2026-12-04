@@ -1,4 +1,11 @@
 export type ExerciseKind = 'strength' | 'bodyweight' | 'cardio'
+export type ExerciseWeightBasis = 'total' | 'perSide' | 'addedPlates'
+
+export function weightBasisLabel(basis: ExerciseWeightBasis): string {
+  if (basis === 'perSide') return 'per side / per dumbbell'
+  if (basis === 'addedPlates') return 'added plates only'
+  return 'total load'
+}
 
 export type WorkoutLoggingSettings = {
   showRpe: boolean
@@ -8,6 +15,7 @@ export type WorkoutLoggingSettings = {
 export type WorkoutPerformanceSet = {
   reps: number | null
   weightKg: number | null
+  weightBasis: ExerciseWeightBasis
   durationSeconds: number | null
 }
 
@@ -18,8 +26,9 @@ export type WorkoutPerformance = {
     exerciseId: string | null
     name: string
     kind: ExerciseKind
+    weightBasis: ExerciseWeightBasis
     sessions: { date: string; sets: WorkoutPerformanceSet[] }[]
-    bestByReps: { reps: number; weightKg: number }[]
+    bestByReps: { reps: number; weightKg: number; weightBasis: ExerciseWeightBasis }[]
   }[]
 }
 
@@ -27,8 +36,39 @@ export type ExerciseDefinition = {
   id: string
   name: string
   kind: ExerciseKind
+  weightBasis: ExerciseWeightBasis
   oneRepMaxKg: number | null
+  oneRepMaxWeightBasis: ExerciseWeightBasis
+  weightBasisVersion: number
   createdAt: string
+}
+
+export type ExerciseLibraryInput = {
+  name: string
+  kind: ExerciseKind
+  oneRepMaxKg: number | null
+  weightBasis: ExerciseWeightBasis
+  oneRepMaxWeightBasis: ExerciseWeightBasis
+  basisConversion?: WeightBasisConversionConfirmation
+}
+
+export type WeightBasisConversionExample = { beforeKg: number; afterKg: number }
+
+export type ExerciseWeightBasisPreview = {
+  weightBasisVersion: number
+  affectedSetCount: number
+  affectedWorkoutCount: number
+  fingerprint: string
+  oneRepMaxBeforeKg: number | null
+  oneRepMaxAfterKg: number | null
+  oneRepMaxWeightBasis: ExerciseWeightBasis
+  examples: WeightBasisConversionExample[]
+}
+
+export type WeightBasisConversionConfirmation = {
+  expectedWeightBasisVersion: number
+  expectedSetCount: number
+  expectedFingerprint: string
 }
 
 export type BodyweightEntry = {
@@ -44,7 +84,7 @@ export type RoutineExercise = {
   groupType: 'superset' | 'tri-set' | 'giant set' | null
   name: string
   exerciseId: string | null
-  options: { exerciseId: string | null; name: string; kind: ExerciseKind }[]
+  options: { exerciseId: string | null; name: string; kind: ExerciseKind; weightBasis: ExerciseWeightBasis }[]
   sets: number
   targetReps: number
   section: 'work' | 'warmup' | 'cooldown'
@@ -68,6 +108,7 @@ export type WorkoutSet = {
   order: number
   targetReps: number
   weightKg: number | null
+  weightBasis: ExerciseWeightBasis
   bodyMassKg: number | null
   reps: number | null
   rpe: number | null
@@ -121,14 +162,16 @@ export type WorkoutSession = {
     routineSlotId: string | null
     exerciseId: string | null
     kind: ExerciseKind
+    weightBasis: ExerciseWeightBasis
     oneRepMaxKg: number | null
+    oneRepMaxWeightBasis: ExerciseWeightBasis
     section: 'work' | 'warmup' | 'cooldown'
     targetTempo: string | null
     targetHeartRateMin: number | null
     targetHeartRateMax: number | null
     targetResistanceLevel: number | null
     targetRpm: number | null
-    options: { id: string; exerciseId: string | null; name: string; kind: ExerciseKind; oneRepMaxKg: number | null }[]
+    options: { id: string; exerciseId: string | null; name: string; kind: ExerciseKind; weightBasis: ExerciseWeightBasis; oneRepMaxKg: number | null; oneRepMaxWeightBasis: ExerciseWeightBasis }[]
     sets: WorkoutSet[]
   }[]
 }
@@ -180,10 +223,11 @@ export type TrainingBlockRescheduleResponse = {
 export type Stats = {
   workouts: number
   weeklySets: number
-  bests: { exerciseId: string | null; exercise: string; weightKg: number }[]
+  bests: { exerciseId: string | null; exercise: string; weightBasis: ExerciseWeightBasis | null; weightKg: number }[]
   personalRecords: {
     exerciseId: string | null
     exercise: string
+    weightBasis: ExerciseWeightBasis | null
     heaviestSetKg: number | null
     mostReps: number | null
     mostRepsAtKg: number | null
@@ -195,8 +239,10 @@ export type Stats = {
 export type ExerciseProgress = {
   exerciseId: string
   name: string
+  weightBasis: ExerciseWeightBasis
   points: {
     date: string
+    weightBasis: ExerciseWeightBasis
     bestLoadKg: number | null
     totalReps: number
     estimatedOneRmKg: number | null

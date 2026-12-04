@@ -74,12 +74,32 @@ namespace Lift.Api.Migrations
                         .HasColumnType("character varying(100)");
 
                     b.Property<decimal?>("OneRepMaxKg")
-                        .HasPrecision(7, 2)
-                        .HasColumnType("numeric(7,2)");
+                        .HasPrecision(8, 3)
+                        .HasColumnType("numeric(8,3)");
+
+                    b.Property<string>("OneRepMaxWeightBasis")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("total");
 
                     b.Property<string>("OwnerId")
                         .IsRequired()
                         .HasColumnType("text");
+
+                    b.Property<string>("WeightBasis")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("total");
+
+                    b.Property<int>("WeightBasisVersion")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1);
 
                     b.HasKey("Id");
 
@@ -424,8 +444,15 @@ namespace Lift.Api.Migrations
                         .HasColumnType("character varying(100)");
 
                     b.Property<decimal?>("OneRepMaxKg")
-                        .HasPrecision(7, 2)
-                        .HasColumnType("numeric(7,2)");
+                        .HasPrecision(8, 3)
+                        .HasColumnType("numeric(8,3)");
+
+                    b.Property<string>("OneRepMaxWeightBasis")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("total");
 
                     b.Property<int>("Order")
                         .HasColumnType("integer");
@@ -497,8 +524,15 @@ namespace Lift.Api.Migrations
                         .HasColumnType("character varying(100)");
 
                     b.Property<decimal?>("OneRepMaxKg")
-                        .HasPrecision(7, 2)
-                        .HasColumnType("numeric(7,2)");
+                        .HasPrecision(8, 3)
+                        .HasColumnType("numeric(8,3)");
+
+                    b.Property<string>("OneRepMaxWeightBasis")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("total");
 
                     b.Property<int>("Order")
                         .HasColumnType("integer");
@@ -642,9 +676,16 @@ namespace Lift.Api.Migrations
                     b.Property<int>("TargetReps")
                         .HasColumnType("integer");
 
+                    b.Property<string>("WeightBasis")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("total");
+
                     b.Property<decimal?>("WeightKg")
-                        .HasPrecision(7, 2)
-                        .HasColumnType("numeric(7,2)");
+                        .HasPrecision(8, 3)
+                        .HasColumnType("numeric(8,3)");
 
                     b.HasKey("Id");
 

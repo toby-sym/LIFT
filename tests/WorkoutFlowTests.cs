@@ -382,7 +382,7 @@ public sealed class WorkoutFlowTests
             signal.GetProperty("exerciseName").GetString() == "Bench press");
         var effortSignal = Assert.Single(signals, signal => signal.GetProperty("type").GetString() == "effort_increase");
         Assert.Equal("Overhead press", effortSignal.GetProperty("exerciseName").GetString());
-        Assert.Contains("40 kg for 8 reps", effortSignal.GetProperty("detail").GetString());
+        Assert.Contains("40 kg (total load) for 8 reps", effortSignal.GetProperty("detail").GetString());
         Assert.Equal(2, effortSignal.GetProperty("evidence").GetArrayLength());
     }
 
@@ -521,8 +521,8 @@ public sealed class WorkoutFlowTests
         });
         Assert.Equal(HttpStatusCode.OK, comparableResponse.StatusCode);
         var comparableFacts = string.Join("\n", factory.ReviewModel.Messages.Last().Select(x => x.Content));
-        Assert.Contains("1 reps: best 100 kg", comparableFacts);
-        Assert.Contains("8 reps: best 45 kg", comparableFacts);
+        Assert.Contains("1 reps (total load): best 100 kg", comparableFacts);
+        Assert.Contains("8 reps (total load): best 45 kg", comparableFacts);
         Assert.DoesNotContain("100 kg across 2 completed set(s)", comparableFacts);
 
         using var bob = factory.CreateClient();
@@ -1347,6 +1347,233 @@ public sealed class WorkoutFlowTests
         Assert.Equal(HttpStatusCode.Conflict, occupiedMove.StatusCode);
         var afterOccupiedMove = await alice.GetFromJsonAsync<JsonElement>($"/api/training-blocks/{blockId}");
         Assert.Equal("2026-12-07", afterOccupiedMove.GetProperty("sessions")[1].GetProperty("scheduledDate").GetString());
+    }
+
+    [Fact]
+    public async Task Strength_weight_basis_conversion_is_explicit_owner_scoped_and_preserves_history()
+    {
+        using var factory = new LiftFactory();
+        factory.Initialize();
+        using var alice = factory.CreateClient();
+        await RegisterAndSignIn(alice, "basis-alice@example.com");
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+
+        async Task<JsonElement> CreateExercise(HttpClient client, string name, string kind = "strength", string basis = "total", decimal? oneRepMax = null)
+        {
+            var response = await client.PostAsJsonAsync("/api/exercises", new
+            {
+                name, kind, weightBasis = basis, oneRepMaxKg = oneRepMax,
+                oneRepMaxWeightBasis = basis
+            });
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            return (await response.Content.ReadFromJsonAsync<JsonElement>()).Clone();
+        }
+
+        async Task<string> CreateRoutine(HttpClient client, string name, params JsonElement[] definitions)
+        {
+            var exercises = definitions.Select((definition, index) => new
+            {
+                name = definition.GetProperty("name").GetString(),
+                exerciseId = definition.GetProperty("id").GetString(),
+                sets = 1,
+                targetReps = index == 1 ? 12 : 10
+            }).ToArray();
+            var response = await client.PostAsJsonAsync("/api/routines", new { name, exercises });
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
+        }
+
+        async Task<JsonElement> StartWorkout(HttpClient client, string routineId)
+        {
+            var response = await client.PostAsJsonAsync("/api/sessions", new { routineId });
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            return (await response.Content.ReadFromJsonAsync<JsonElement>()).Clone();
+        }
+
+        async Task LogSet(HttpClient client, JsonElement workout, string exerciseId, decimal weight, int reps)
+        {
+            var movement = workout.GetProperty("exercises").EnumerateArray()
+                .Single(item => item.GetProperty("exerciseId").GetString() == exerciseId);
+            var setId = movement.GetProperty("sets")[0].GetProperty("id").GetString();
+            var response = await client.PutAsJsonAsync($"/api/sessions/{workout.GetProperty("id").GetString()}/sets/{setId}",
+                new { weightKg = weight, reps, completed = true });
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+
+        async Task ConvertTotalToPerSide(JsonElement definition, string exerciseName, decimal beforeKg, decimal afterKg)
+        {
+            var id = definition.GetProperty("id").GetString()!;
+            var previewResponse = await alice.PostAsJsonAsync($"/api/exercises/{id}/weight-basis-preview", new { targetWeightBasis = "perSide" });
+            Assert.Equal(HttpStatusCode.OK, previewResponse.StatusCode);
+            var preview = await previewResponse.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(1, preview.GetProperty("affectedSetCount").GetInt32());
+            Assert.Equal(beforeKg, preview.GetProperty("examples")[0].GetProperty("beforeKg").GetDecimal());
+            Assert.Equal(afterKg, preview.GetProperty("examples")[0].GetProperty("afterKg").GetDecimal());
+
+            var input = new
+            {
+                name = exerciseName,
+                kind = "strength",
+                oneRepMaxKg = definition.GetProperty("oneRepMaxKg").ValueKind == JsonValueKind.Null ? (decimal?)null : definition.GetProperty("oneRepMaxKg").GetDecimal(),
+                oneRepMaxWeightBasis = definition.GetProperty("oneRepMaxWeightBasis").GetString(),
+                weightBasis = "perSide",
+                basisConversion = new
+                {
+                    expectedWeightBasisVersion = preview.GetProperty("weightBasisVersion").GetInt32(),
+                    expectedSetCount = preview.GetProperty("affectedSetCount").GetInt32(),
+                    expectedFingerprint = preview.GetProperty("fingerprint").GetString()
+                }
+            };
+            var updateResponse = await alice.PutAsJsonAsync($"/api/exercises/{id}", input);
+            Assert.Equal(HttpStatusCode.OK, updateResponse.StatusCode);
+            var updated = await updateResponse.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("perSide", updated.GetProperty("weightBasis").GetString());
+            if (definition.GetProperty("oneRepMaxKg").ValueKind != JsonValueKind.Null)
+            {
+                Assert.Equal(beforeKg * 2m, updated.GetProperty("oneRepMaxKg").GetDecimal());
+                Assert.Equal("total", updated.GetProperty("oneRepMaxWeightBasis").GetString());
+            }
+
+            var repeatedResponse = await alice.PutAsJsonAsync($"/api/exercises/{id}", input);
+            Assert.Equal(HttpStatusCode.Conflict, repeatedResponse.StatusCode);
+            var definitionResponse = await alice.GetFromJsonAsync<JsonElement[]>($"/api/exercises");
+            Assert.Equal("perSide", definitionResponse!.Single(item => item.GetProperty("id").GetString() == id).GetProperty("weightBasis").GetString());
+        }
+
+        var dumbbellPress = await CreateExercise(alice, "Incline dumbbell press", oneRepMax: 120m);
+        var cableFly = await CreateExercise(alice, "Dual cable fly");
+        var landmineRow = await CreateExercise(alice, "Landmine T-bar row");
+        var standardBench = await CreateExercise(alice, "Barbell bench press");
+        var bodyweightPullup = await CreateExercise(alice, "Pull-up", kind: "bodyweight");
+        var bodymassResponse = await alice.PostAsJsonAsync("/api/bodyweight", new { weightKg = 80m, measuredOn = today });
+        Assert.Equal(HttpStatusCode.Created, bodymassResponse.StatusCode);
+
+        var routineId = await CreateRoutine(alice, "Basis conversion", dumbbellPress, cableFly, landmineRow, standardBench, bodyweightPullup);
+        var workout = await StartWorkout(alice, routineId);
+        var workoutId = workout.GetProperty("id").GetString()!;
+        await LogSet(alice, workout, dumbbellPress.GetProperty("id").GetString()!, 60m, 10);
+        await LogSet(alice, workout, cableFly.GetProperty("id").GetString()!, 32m, 12);
+        await LogSet(alice, workout, landmineRow.GetProperty("id").GetString()!, 60m, 10);
+        await LogSet(alice, workout, standardBench.GetProperty("id").GetString()!, 80m, 8);
+        await LogSet(alice, workout, bodyweightPullup.GetProperty("id").GetString()!, 5m, 8);
+        Assert.Equal(HttpStatusCode.OK, (await alice.PostAsync($"/api/sessions/{workoutId}/finish", null)).StatusCode);
+
+        var firstHistory = (await alice.GetFromJsonAsync<JsonElement[]>("/api/sessions/history"))!.Single(item => item.GetProperty("id").GetString() == workoutId);
+        var originalWorkoutDate = firstHistory.GetProperty("workoutDate").GetString();
+        var originalCompletedAt = firstHistory.GetProperty("completedAt").GetString();
+        var originalBodyweightSet = firstHistory.GetProperty("exercises").EnumerateArray()
+            .Single(item => item.GetProperty("exerciseId").GetString() == bodyweightPullup.GetProperty("id").GetString())
+            .GetProperty("sets")[0];
+        Assert.Equal(80m, originalBodyweightSet.GetProperty("bodyMassKg").GetDecimal());
+        Assert.Equal(5m, originalBodyweightSet.GetProperty("weightKg").GetDecimal());
+        var initialStats = await alice.GetFromJsonAsync<JsonElement>("/api/stats");
+        var bodyweightBest = initialStats.GetProperty("bests").EnumerateArray()
+            .Single(item => item.GetProperty("exerciseId").GetString() == bodyweightPullup.GetProperty("id").GetString());
+        Assert.Equal(JsonValueKind.Null, bodyweightBest.GetProperty("weightBasis").ValueKind);
+        var bodyweightRecord = initialStats.GetProperty("personalRecords").EnumerateArray()
+            .Single(item => item.GetProperty("exerciseId").GetString() == bodyweightPullup.GetProperty("id").GetString());
+        Assert.Equal(JsonValueKind.Null, bodyweightRecord.GetProperty("weightBasis").ValueKind);
+
+        await ConvertTotalToPerSide(dumbbellPress, "Incline dumbbell press", 60m, 30m);
+        await ConvertTotalToPerSide(cableFly, "Dual cable fly", 32m, 16m);
+
+        var performanceWorkout = await StartWorkout(alice, routineId);
+        var performanceWorkoutId = performanceWorkout.GetProperty("id").GetString()!;
+        var performance = await alice.GetFromJsonAsync<JsonElement>($"/api/sessions/{performanceWorkoutId}/performance");
+        var pressPerformance = performance.GetProperty("exercises").EnumerateArray()
+            .Single(item => item.GetProperty("exerciseId").GetString() == dumbbellPress.GetProperty("id").GetString());
+        Assert.Equal("perSide", pressPerformance.GetProperty("weightBasis").GetString());
+        var bestAtTenReps = pressPerformance.GetProperty("bestByReps").EnumerateArray()
+            .Single(item => item.GetProperty("reps").GetInt32() == 10);
+        Assert.Equal(30m, bestAtTenReps.GetProperty("weightKg").GetDecimal());
+        Assert.Equal("perSide", bestAtTenReps.GetProperty("weightBasis").GetString());
+        Assert.Equal(HttpStatusCode.NoContent, (await alice.DeleteAsync($"/api/sessions/{performanceWorkoutId}")).StatusCode);
+
+        var history = (await alice.GetFromJsonAsync<JsonElement[]>("/api/sessions/history"))!.Single(item => item.GetProperty("id").GetString() == workoutId);
+        Assert.Equal(originalWorkoutDate, history.GetProperty("workoutDate").GetString());
+        Assert.Equal(originalCompletedAt, history.GetProperty("completedAt").GetString());
+        var convertedDumbbellSet = history.GetProperty("exercises").EnumerateArray()
+            .Single(item => item.GetProperty("exerciseId").GetString() == dumbbellPress.GetProperty("id").GetString())
+            .GetProperty("sets")[0];
+        Assert.Equal(30m, convertedDumbbellSet.GetProperty("weightKg").GetDecimal());
+        Assert.Equal("perSide", convertedDumbbellSet.GetProperty("weightBasis").GetString());
+        Assert.Equal(10, convertedDumbbellSet.GetProperty("reps").GetInt32());
+        Assert.Equal(JsonValueKind.Null, convertedDumbbellSet.GetProperty("percentageOfOneRm").ValueKind);
+        var convertedFlySet = history.GetProperty("exercises").EnumerateArray()
+            .Single(item => item.GetProperty("exerciseId").GetString() == cableFly.GetProperty("id").GetString())
+            .GetProperty("sets")[0];
+        Assert.Equal(16m, convertedFlySet.GetProperty("weightKg").GetDecimal());
+        Assert.Equal("perSide", convertedFlySet.GetProperty("weightBasis").GetString());
+        var retainedBodyweightSet = history.GetProperty("exercises").EnumerateArray()
+            .Single(item => item.GetProperty("exerciseId").GetString() == bodyweightPullup.GetProperty("id").GetString())
+            .GetProperty("sets")[0];
+        Assert.Equal(80m, retainedBodyweightSet.GetProperty("bodyMassKg").GetDecimal());
+        Assert.Equal(5m, retainedBodyweightSet.GetProperty("weightKg").GetDecimal());
+        var retainedTotalSet = history.GetProperty("exercises").EnumerateArray()
+            .Single(item => item.GetProperty("exerciseId").GetString() == standardBench.GetProperty("id").GetString())
+            .GetProperty("sets")[0];
+        Assert.Equal(80m, retainedTotalSet.GetProperty("weightKg").GetDecimal());
+        Assert.Equal("total", retainedTotalSet.GetProperty("weightBasis").GetString());
+
+        var routineAfter = (await alice.GetFromJsonAsync<JsonElement[]>("/api/routines"))!.Single(item => item.GetProperty("id").GetString() == routineId);
+        Assert.Equal(5, routineAfter.GetProperty("exercises").GetArrayLength());
+        Assert.Equal(dumbbellPress.GetProperty("id").GetString(), routineAfter.GetProperty("exercises")[0].GetProperty("exerciseId").GetString());
+        var progress = await alice.GetFromJsonAsync<JsonElement>($"/api/exercises/{dumbbellPress.GetProperty("id").GetString()}/progress");
+        Assert.Equal("perSide", progress.GetProperty("weightBasis").GetString());
+        Assert.Equal(30m, progress.GetProperty("points")[0].GetProperty("bestLoadKg").GetDecimal());
+        Assert.Equal(600m, progress.GetProperty("points")[0].GetProperty("volumeKg").GetDecimal());
+        var review = await alice.GetFromJsonAsync<JsonElement>("/api/training-review");
+        var trend = review.GetProperty("exerciseTrends").EnumerateArray()
+            .Single(item => item.GetProperty("exerciseId").GetString() == dumbbellPress.GetProperty("id").GetString());
+        Assert.Equal("perSide", trend.GetProperty("weightBasis").GetString());
+        Assert.Equal(30m, trend.GetProperty("observations")[0].GetProperty("bestLoadKg").GetDecimal());
+        Assert.Equal(600m, trend.GetProperty("observations")[0].GetProperty("volumeKg").GetDecimal());
+
+        var landmineId = landmineRow.GetProperty("id").GetString()!;
+        var invalidBodyweightBasis = await alice.PutAsJsonAsync($"/api/exercises/{landmineId}", new
+        {
+            name = "Landmine T-bar row", kind = "bodyweight", weightBasis = "total",
+            oneRepMaxKg = 100m, oneRepMaxWeightBasis = "perSide"
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, invalidBodyweightBasis.StatusCode);
+        var landmineUpdate = await alice.PutAsJsonAsync($"/api/exercises/{landmineId}", new
+        {
+            name = "Landmine T-bar row", kind = "strength", weightBasis = "addedPlates",
+            oneRepMaxKg = (decimal?)null, oneRepMaxWeightBasis = "addedPlates"
+        });
+        Assert.Equal(HttpStatusCode.OK, landmineUpdate.StatusCode);
+        history = (await alice.GetFromJsonAsync<JsonElement[]>("/api/sessions/history"))!.Single(item => item.GetProperty("id").GetString() == workoutId);
+        var oldLandmineSet = history.GetProperty("exercises").EnumerateArray()
+            .Single(item => item.GetProperty("exerciseId").GetString() == landmineId).GetProperty("sets")[0];
+        Assert.Equal(60m, oldLandmineSet.GetProperty("weightKg").GetDecimal());
+        Assert.Equal("total", oldLandmineSet.GetProperty("weightBasis").GetString());
+
+        var nextWorkout = await StartWorkout(alice, routineId);
+        var nextLandmine = nextWorkout.GetProperty("exercises").EnumerateArray()
+            .Single(item => item.GetProperty("exerciseId").GetString() == landmineId);
+        Assert.Equal("addedPlates", nextLandmine.GetProperty("sets")[0].GetProperty("weightBasis").GetString());
+        await LogSet(alice, nextWorkout, landmineId, 40m, 10);
+        Assert.Equal(HttpStatusCode.OK, (await alice.PostAsync($"/api/sessions/{nextWorkout.GetProperty("id").GetString()}/finish", null)).StatusCode);
+        var addedPlateWorkout = (await alice.GetFromJsonAsync<JsonElement[]>("/api/sessions/history"))!
+            .Single(item => item.GetProperty("id").GetString() == nextWorkout.GetProperty("id").GetString());
+        var addedPlateSet = addedPlateWorkout.GetProperty("exercises").EnumerateArray()
+            .Single(item => item.GetProperty("exerciseId").GetString() == landmineId).GetProperty("sets")[0];
+        Assert.Equal(40m, addedPlateSet.GetProperty("weightKg").GetDecimal());
+        Assert.Equal("addedPlates", addedPlateSet.GetProperty("weightBasis").GetString());
+        Assert.False(addedPlateWorkout.GetProperty("metrics").GetProperty("tonnageComplete").GetBoolean());
+
+        using var bob = factory.CreateClient();
+        await RegisterAndSignIn(bob, "basis-bob@example.com");
+        var bobExercise = await CreateExercise(bob, "Incline dumbbell press");
+        var bobRoutine = await CreateRoutine(bob, "Bob's press", bobExercise);
+        var bobWorkout = await StartWorkout(bob, bobRoutine);
+        await LogSet(bob, bobWorkout, bobExercise.GetProperty("id").GetString()!, 90m, 8);
+        Assert.Equal(HttpStatusCode.OK, (await bob.PostAsync($"/api/sessions/{bobWorkout.GetProperty("id").GetString()}/finish", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await bob.PostAsJsonAsync($"/api/exercises/{dumbbellPress.GetProperty("id").GetString()}/weight-basis-preview", new { targetWeightBasis = "perSide" })).StatusCode);
+        var bobHistory = (await bob.GetFromJsonAsync<JsonElement[]>("/api/sessions/history"))!.Single();
+        var bobSet = bobHistory.GetProperty("exercises")[0].GetProperty("sets")[0];
+        Assert.Equal(90m, bobSet.GetProperty("weightKg").GetDecimal());
+        Assert.Equal("total", bobSet.GetProperty("weightBasis").GetString());
     }
 
     private static async Task RegisterAndSignIn(HttpClient client, string email)
