@@ -687,6 +687,30 @@ public sealed class WorkoutFlowTests
         var cableSession = await chooseCable.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal(cableId, cableSession.GetProperty("exercises")[0].GetProperty("exerciseId").GetString());
         Assert.Equal(100m, cableSession.GetProperty("exercises")[0].GetProperty("oneRepMaxKg").GetDecimal());
+        Assert.False(cableSession.GetProperty("exercises")[0].GetProperty("skipped").GetBoolean());
+        Assert.Single(cableSession.GetProperty("exercises").EnumerateArray());
+
+        var chooseMachineBeforeLogging = await alice.PutAsJsonAsync($"/api/sessions/{sessionId}/exercises/{workoutExerciseId}/choice", new
+        {
+            exerciseId = machineId
+        });
+        Assert.Equal(HttpStatusCode.OK, chooseMachineBeforeLogging.StatusCode);
+        var machineSession = await chooseMachineBeforeLogging.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(machineId, machineSession.GetProperty("exercises")[0].GetProperty("exerciseId").GetString());
+        Assert.False(machineSession.GetProperty("exercises")[0].GetProperty("skipped").GetBoolean());
+        Assert.Equal(setId, machineSession.GetProperty("exercises")[0].GetProperty("sets")[0].GetProperty("id").GetString());
+        Assert.Single(machineSession.GetProperty("exercises").EnumerateArray());
+
+        var chooseCableAgain = await alice.PutAsJsonAsync($"/api/sessions/{sessionId}/exercises/{workoutExerciseId}/choice", new
+        {
+            exerciseId = cableId
+        });
+        Assert.Equal(HttpStatusCode.OK, chooseCableAgain.StatusCode);
+        var switchedBackSession = await chooseCableAgain.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(cableId, switchedBackSession.GetProperty("exercises")[0].GetProperty("exerciseId").GetString());
+        Assert.False(switchedBackSession.GetProperty("exercises")[0].GetProperty("skipped").GetBoolean());
+        Assert.Single(switchedBackSession.GetProperty("exercises").EnumerateArray());
+
         Assert.Equal(HttpStatusCode.OK, (await alice.PutAsJsonAsync($"/api/sessions/{sessionId}/sets/{setId}", new
         {
             weightKg = 25, reps = 8, completed = true, rpe = 8, rir = 2
@@ -703,6 +727,10 @@ public sealed class WorkoutFlowTests
             exerciseId = machineId, clearLoggedSets = false
         });
         Assert.Equal(HttpStatusCode.Conflict, blockedSwitch.StatusCode);
+        var afterBlockedSwitch = await alice.GetFromJsonAsync<JsonElement>("/api/sessions/active");
+        Assert.Equal(cableId, afterBlockedSwitch.GetProperty("exercises")[0].GetProperty("exerciseId").GetString());
+        Assert.False(afterBlockedSwitch.GetProperty("exercises")[0].GetProperty("skipped").GetBoolean());
+        Assert.True(afterBlockedSwitch.GetProperty("exercises")[0].GetProperty("sets")[0].GetProperty("completed").GetBoolean());
         var switchAndClear = await alice.PutAsJsonAsync($"/api/sessions/{sessionId}/exercises/{workoutExerciseId}/choice", new
         {
             exerciseId = machineId, clearLoggedSets = true
@@ -809,6 +837,14 @@ public sealed class WorkoutFlowTests
         Assert.Equal(HttpStatusCode.OK, skippedResponse.StatusCode);
         var skippedSession = await skippedResponse.Content.ReadFromJsonAsync<JsonElement>();
         Assert.True(skippedSession.GetProperty("exercises")[0].GetProperty("skipped").GetBoolean());
+        var restoredResponse = await alice.PostAsJsonAsync($"/api/sessions/{nextSessionId}/exercises", new
+        {
+            slotId = nextSlotId, exerciseId = (string?)null, skip = false
+        });
+        Assert.Equal(HttpStatusCode.OK, restoredResponse.StatusCode);
+        var restoredSession = await restoredResponse.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.False(restoredSession.GetProperty("exercises")[0].GetProperty("skipped").GetBoolean());
+        Assert.Single(restoredSession.GetProperty("exercises").EnumerateArray());
 
         var updateRoutine = await alice.PutAsJsonAsync($"/api/routines/{routineId}", new
         {

@@ -357,15 +357,12 @@ beforeEach(() => {
     }
     if (path.endsWith('/choice')) {
       const input = JSON.parse(String(options?.body))
+      const choice = exercises.find((exercise) => exercise.id === input.exerciseId)!
       active = {
-        ...session,
-        exercises: [
-          {
-            ...session.exercises[0],
-            exerciseId: input.exerciseId,
-            name: exercises.find((e) => e.id === input.exerciseId)!.name,
-          },
-        ],
+        ...active!,
+        exercises: active!.exercises.map((exercise) => exercise.id === path.split('/').at(-2)
+          ? { ...exercise, exerciseId: choice.id, name: choice.name, kind: choice.kind, oneRepMaxKg: choice.oneRepMaxKg, skipped: false }
+          : exercise),
       }
       return active
     }
@@ -427,6 +424,43 @@ describe('Training studio', () => {
       body: JSON.stringify({ routineId: 'routine-1' }),
     })
     expect(screen.getByLabelText('Weight (kg)')).toBeTruthy()
+  })
+
+  it('selects and switches routine variations in place without skipping the slot', async () => {
+    active = {
+      ...structuredClone(session),
+      exercises: [{
+        ...structuredClone(session.exercises[0]),
+        name: 'Incline press',
+        slotName: 'Incline press',
+        exerciseId: null,
+        oneRepMaxKg: null,
+      }],
+    }
+    await openApp()
+    const choice = screen.getByRole('combobox', { name: 'Choose your exercise for this workout' })
+
+    fireEvent.change(choice, { target: { value: 'machine' } })
+    await waitFor(() => expect(active!.exercises[0]).toMatchObject({
+      name: 'Machine incline press', exerciseId: 'machine', skipped: false,
+    }))
+    expect(active!.exercises).toHaveLength(1)
+    expect(active!.exercises[0].sets).toEqual([set])
+    expect(screen.queryByText('Skipped from this workout')).toBeNull()
+    expect(screen.getByLabelText('Weight (kg)')).toBeTruthy()
+
+    fireEvent.change(choice, { target: { value: 'cable' } })
+    await waitFor(() => expect(active!.exercises[0]).toMatchObject({
+      name: 'Cable incline press', exerciseId: 'cable', skipped: false,
+    }))
+    expect(active!.exercises).toHaveLength(1)
+    expect(active!.exercises[0].sets).toEqual([set])
+    expect(api).toHaveBeenCalledWith('/api/sessions/session-1/exercises/slot-1/choice', {
+      method: 'PUT', body: JSON.stringify({ exerciseId: 'machine' }),
+    })
+    expect(api).toHaveBeenCalledWith('/api/sessions/session-1/exercises/slot-1/choice', {
+      method: 'PUT', body: JSON.stringify({ exerciseId: 'cable' }),
+    })
   })
 
   it('creates a training block from the Blocks navigation and starts its planned routine', async () => {

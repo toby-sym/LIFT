@@ -648,7 +648,12 @@ public static class LiftEndpoints
             if (exercise is null) return Results.NotFound();
             var choice = exercise.Options.FirstOrDefault(x => x.ExerciseDefinitionId == input.ExerciseId);
             if (choice is null) return Results.ValidationProblem(new Dictionary<string, string[]> { ["exerciseId"] = ["Choose one of the options saved for this workout."] });
-            if (exercise.ExerciseDefinitionId == choice.ExerciseDefinitionId) return Results.Ok(ToResponse(session));
+            if (exercise.ExerciseDefinitionId == choice.ExerciseDefinitionId)
+            {
+                exercise.Skipped = false;
+                await db.SaveChangesAsync();
+                return Results.Ok(ToResponse(session));
+            }
 
             if (exercise.Sets.Any(HasLoggedValues))
                 return Results.Conflict(new { message = "Add the new exercise separately to keep these logged sets." });
@@ -657,6 +662,7 @@ public static class LiftEndpoints
             exercise.Name = choice.Name;
             exercise.Kind = choice.Kind;
             exercise.OneRepMaxKg = choice.OneRepMaxKg;
+            exercise.Skipped = false;
             await db.SaveChangesAsync();
             return Results.Ok(ToResponse(session));
         });
